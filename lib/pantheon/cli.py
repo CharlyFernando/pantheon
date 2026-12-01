@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, board, dispatch, plans, sessions, store
+from . import agents, board, dispatch, elios, plans, sessions, store
 
 ROLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "roles")
 AGENT_ROLES = tuple(r for r in board.ROLES if r != "human")
@@ -274,6 +274,20 @@ def cmd_dispatch(args):
     slug, item = resolve(args.item, args.repo)
     read_existing(slug, item)
     return dispatch_one(slug, item, args.dry_run)
+
+
+def cmd_elios(args):
+    human_only("elios")
+    if args.dry_run:
+        lines = elios.preview()
+        print("\n".join(lines) if lines else "nothing to launch")
+        return 0
+    try:
+        elios.serve(once=args.once, interval=args.interval)
+    except elios.AlreadyRunning as e:
+        print(f"error: {e}", file=sys.stderr)
+        return elios.ALREADY_RUNNING
+    return 0
 
 
 def cmd_plan(args):
@@ -778,6 +792,12 @@ def parser():
     launch.add_argument("item")
     launch.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     launch.set_defaults(run=cmd_dispatch)
+
+    watcher = commands.add_parser("elios", help="watch every board: launch approved turns, free dead sessions' items, notify")
+    watcher.add_argument("--once", action="store_true", help="look once and exit")
+    watcher.add_argument("--interval", type=float, help="seconds between looks (default: [elios] interval_seconds, 5)")
+    watcher.add_argument("--dry-run", action="store_true", help="print the turns it would launch now, and change nothing")
+    watcher.set_defaults(run=cmd_elios)
 
     claim = commands.add_parser("claim", parents=[common, actor], help="hold an item whose turn is yours")
     claim.add_argument("item")

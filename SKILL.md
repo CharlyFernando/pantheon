@@ -88,6 +88,24 @@ pantheon revoke TASK-42              # nadie más se lanza hasta una nueva aprob
   `resume`, `enabled`, `headless`, `model`), sobre valores por defecto para
   `claude`, `gentle`, `opencode`, `codex` (desactivado) y `antigravity`.
 
+## Elios: el vigilante
+
+Si el servicio está activo, `pantheon elios` lanza cada turno aprobado y
+libre, y avisa al humano. Solo lo ejecuta el humano.
+
+- Lanza cada turno una sola vez por aprobación. Si un agente termina sin
+  postear o vence la sesión que tenía el ítem, Elios libera el ítem, avisa y
+  no reintenta: el humano usa `dispatch` o vuelve a aprobar.
+- **Si te lanzaron sin interfaz:** postea siempre antes de terminar. Si no
+  puedes seguir, escala con `--next human`; salir sin postear cuenta como una
+  caída. Mientras tengas el ítem y tu proceso siga vivo, Elios mantiene tu
+  lease.
+- **Si trabajas en una sesión interactiva:** toma el ítem con `join` o
+  `claim` antes de empezar y renueva el heartbeat. Si un turno aprobado está
+  libre, Elios puede lanzar a otro agente, salvo en los repos de
+  `[elios] notify_only`.
+- `pantheon elios --dry-run` muestra qué lanzaría, sin cambiar nada.
+
 ## Metadata de un ítem
 
 | Campo | Para qué |

@@ -24,9 +24,21 @@ from . import agents, board, sessions, store
 
 MANUAL = "manual"
 
+# The processes this process launched and has not collected yet.
+children = []
+
 
 class Refused(Exception):
     """The item cannot be dispatched now; the message says why."""
+
+
+class Busy(Refused):
+    """Another session is still at work; the same dispatch may succeed later."""
+
+
+def reap():
+    """Collect the launched processes that finished, so none stays a zombie."""
+    children[:] = [process for process in children if process.poll() is None]
 
 
 def logs_dir():
@@ -84,7 +96,7 @@ def plan(slug, item):
         raise Refused(f"the cast of {slug}/{item} has no {role}")
     holder = sessions.holder_alive(header)
     if holder:
-        raise Refused(f"{slug}/{item} is held by session {holder}")
+        raise Busy(f"{slug}/{item} is held by session {holder}")
     agent, model = cast[role]
     spec = agents.definition(agent)
     if not spec.get("enabled", True):
@@ -108,7 +120,7 @@ def run(slug, item, dry_run=False):
         raise Refused(f"the worktree of {slug}/{item} does not exist: {worktree or '(none)'}")
     previous = previous_session(slug, item, role, agent, model)
     if previous and previous.get("pid") and sessions.alive(previous):
-        raise Refused(f"session {previous['id']} is still running for {role} on {slug}/{item}")
+        raise Busy(f"session {previous['id']} is still running for {role} on {slug}/{item}")
     resumes = bool(previous and spec.get("resume"))
     harness = previous["harness_session"] if resumes else str(uuid.uuid4())
     session_id = previous["id"] if resumes else "<new>"
@@ -121,7 +133,7 @@ def run(slug, item, dry_run=False):
         return f"would run in {worktree}: {agents.describe(command)}"
 
     if resumes:
-        record = sessions.touch(previous, state="active", pid=0)
+        record = sessions.touch(previous, state="active", pid=0, pid_start="")
     else:
         record = sessions.create(
             agent, role, repo=slug, item=item, model=model, mode="headless", harness_session=harness, cwd=worktree
@@ -152,7 +164,8 @@ def run(slug, item, dry_run=False):
             sessions.save({**record, "state": "left"})
             release(slug, item, record["id"])
             raise Refused(f"could not start {agent}: {e}") from e
-    sessions.touch(record, pid=process.pid, log=log_path)
+    children.append(process)
+    sessions.touch(record, pid=process.pid, pid_start=sessions.process_stat(process.pid)[1], log=log_path)
     verb = "resumed" if resumes else "launched"
     return f"{verb} {board.signature(role, agent, record['id'])} on {slug}/{item} (pid {process.pid}, log {log_path})"
 

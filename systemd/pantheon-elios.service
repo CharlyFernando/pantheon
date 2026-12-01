@@ -1,0 +1,15 @@
+[Unit]
+Description=Elios, the Pantheon watcher
+Documentation=https://github.com/CharlyFernando/pantheon
+
+[Service]
+ExecStart=/usr/bin/env python3 -I %h/.agents/skills/pantheon/pantheon.py elios
+# Stopping or restarting Elios leaves the agents it launched running.
+KillMode=process
+Restart=on-failure
+RestartSec=5
+# 4: another Elios already watches this home.
+RestartPreventExitStatus=4
+
+[Install]
+WantedBy=default.target

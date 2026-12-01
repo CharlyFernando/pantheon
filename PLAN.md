@@ -67,7 +67,11 @@ mecánica: relanza los turnos aprobados, vigila los leases y avisa al humano.
    convención, y lanzamiento o reanudación del agente sin interfaz a partir de
    `config.toml`. Depende de: 2, 3 y 4.
 6. **Elios.** Servicio de usuario de systemd: relanzar turnos aprobados, leases
-   vencidos, desbloqueo de pasos y notificaciones. Depende de: 5.
+   vencidos, desbloqueo de pasos y notificaciones. Lanza cada turno una vez
+   por aprobación y no reintenta tras una caída: avisa. Mantiene el lease de
+   un agente sin interfaz mientras su proceso corra. `notify_only` excluye
+   repos del lanzamiento. Su estado va en `elios.json`, no en los ítems, y
+   detenerlo no detiene a los agentes (`KillMode=process`). Depende de: 5.
 7. **Status, forge y archive.** `status` global, estado del MR/PR con
    `glab`/`gh` (solo lectura) y `archive` con sugerencia de worktrees a
    borrar. Depende de: 1.

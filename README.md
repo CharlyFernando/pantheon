@@ -27,6 +27,7 @@ cumplir la herramienta, no la buena voluntad de cada agente.
 - [Inicio rápido](#inicio-rápido)
 - [Conceptos](#conceptos)
 - [Dispatch](#dispatch)
+- [Elios](#elios)
 - [Referencia de comandos](#referencia-de-comandos)
 - [Configuración](#configuración)
 - [Diseño](#diseño)
@@ -50,6 +51,8 @@ cumplir la herramienta, no la buena voluntad de cada agente.
 - **Lanzamiento sin interfaz.** Tras la aprobación humana, Pantheon lanza al
   agente que corresponde en el worktree del ítem y retoma su conversación en
   cada ronda.
+- **Vigilancia continua.** Elios, un servicio opcional, lanza los turnos
+  aprobados, detecta agentes caídos y sesiones vencidas, y avisa al humano.
 - **Planes con dependencias.** Un plan se divide en pasos, uno por MR o PR,
   con dependencias validadas. Un paso no se abre hasta que lo que necesita
   esté terminado.
@@ -227,6 +230,50 @@ pantheon revoke TASK-42        # retira la aprobación
 - Los agentes con interfaz propia (como un IDE) no se lanzan: Pantheon
   indica el comando `join` para unirse manualmente.
 
+## Elios
+
+Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
+
+- Lanza al agente del turno en cada ítem aprobado y libre, **una sola vez por
+  turno y aprobación**.
+- Mantiene vigente la sesión de un agente lanzado sin interfaz mientras tenga
+  el ítem tomado y su proceso siga corriendo, aunque el turno sea largo.
+- Si un agente termina sin publicar, o vence la sesión que tenía un ítem,
+  libera el ítem y avisa. No reintenta: lo hace el humano con
+  `pantheon dispatch ITEM` o con un nuevo `approve`.
+- Avisa cuando un turno pasa al humano, cuando un agente debe unirse
+  manualmente, cuando un lanzamiento falla y cuando un paso de un plan
+  aprobado queda listo.
+
+Elios nunca aprueba, publica ni abre ítems. En su primera ejecución registra
+los turnos y pasos ya pendientes sin avisar de ellos, pero **sí lanza los
+turnos aprobados**. Conviene revisarlos antes:
+
+```bash
+pantheon elios --dry-run       # qué lanzaría ahora, sin cambiar nada
+```
+
+Si en un repositorio los turnos aprobados los toman sesiones interactivas,
+añádelo a `[elios] notify_only`: Elios lo vigila y avisa, pero no lanza
+agentes en él.
+
+Para instalarlo como servicio de usuario de systemd:
+
+```bash
+mkdir -p ~/.config/systemd/user
+ln -s ~/.agents/skills/pantheon/systemd/pantheon-elios.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now pantheon-elios
+journalctl --user -u pantheon-elios -f
+```
+
+Los agentes se lanzan con el `PATH` del servicio
+(`systemctl --user show-environment`), que debe incluir sus ejecutables.
+
+Detener o reiniciar el servicio no detiene a los agentes ya lanzados. Para
+que un ítem no lance más turnos, usa `pantheon revoke ITEM`. Solo puede haber
+un Elios por directorio de datos; un segundo termina con el código 4.
+
 ## Referencia de comandos
 
 | Comando | Descripción |
@@ -243,6 +290,7 @@ pantheon revoke TASK-42        # retira la aprobación
 | `approve ITEM` | Aprueba el ítem para dispatch con su reparto (`--cast`, `--dispatch`) |
 | `dispatch ITEM` | Lanza al agente del turno actual (`--dry-run`) |
 | `revoke ITEM` | Retira la aprobación |
+| `elios` | Vigila los boards (`--once`, `--interval`, `--dry-run`) |
 | `join [ITEM]` | Inicia una sesión con un rol, un agente y un modelo |
 | `claim` / `release ITEM` | Toma o libera un ítem |
 | `heartbeat` / `leave SESSION` | Mantiene viva o cierra una sesión |
@@ -283,6 +331,13 @@ resume = ["claude", "-p", "--resume", "{session}", "--model", "{model}", "{promp
 
 [agents.codex]
 enabled = false
+
+[elios]
+interval_seconds = 5
+# Comando de aviso. Marcadores: {title} {body}. Una lista vacía lo desactiva.
+notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]
+# Repositorios en los que Elios vigila y avisa, pero no lanza agentes.
+notify_only = []
 ```
 
 Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
@@ -323,8 +378,10 @@ pantheon/
 │   ├── plans.py         Pasos de un plan y sus dependencias
 │   ├── agents.py        Definición de agentes y reparto por rol
 │   ├── dispatch.py      Lanzamiento y reanudación de agentes
+│   ├── elios.py         Vigilancia, lanzamiento automático y avisos
 │   └── cli.py           Interfaz de línea de comandos
 ├── roles/               Contratos de cada rol
+├── systemd/             Servicio de usuario de Elios
 └── tests/               Suite de tests
 ```
 
@@ -344,7 +401,7 @@ los datos del usuario.
 - [x] Roles, flujos y revisión cruzada
 - [x] Dependencias entre pasos de un plan
 - [x] Dispatch: reparto de agentes por rol y lanzamiento sin interfaz tras la aprobación humana
-- [ ] Elios: servicio que relanza turnos aprobados, vigila sesiones y envía notificaciones
+- [x] Elios: servicio que relanza turnos aprobados, vigila sesiones y envía notificaciones
 - [ ] Vista de estado global con el estado del MR o PR (GitLab y GitHub) y archivado
 - [ ] Instalación automática en las carpetas de skills de cada agente
 - [ ] Soporte multiplataforma: cualquier distribución Linux, macOS y Windows

@@ -103,7 +103,26 @@ def create(agent, role, repo=None, item=None, model=None, mode="interactive", ha
     return record
 
 
-def pid_running(pid):
+def process_stat(pid):
+    """(state, start) of a process from /proc, or ("", "") where there is no /proc.
+
+    `start` joins the boot id and the start time, so a pid reused later, even
+    after a reboot, gives another value.
+    """
+    try:
+        with open(f"/proc/{int(pid)}/stat", encoding="utf-8", errors="replace") as source:
+            fields = source.read().rpartition(")")[2].split()
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as source:
+            return fields[0], f"{source.read().strip()}:{fields[19]}"
+    except (OSError, IndexError):
+        return "", ""
+
+
+def pid_running(pid, start=""):
+    """Whether the process runs and, when `start` is known, is still the same one.
+
+    A zombie has finished: it only waits for its parent to collect it.
+    """
     if not pid:
         return True
     try:
@@ -111,8 +130,16 @@ def pid_running(pid):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    return True
+        pass
+    state, current = process_stat(pid)
+    if state in ("Z", "X"):
+        return False
+    return not (start and current and start != current)
+
+
+def running(record):
+    """Whether the process the session recorded, if any, still runs."""
+    return pid_running(record.get("pid"), record.get("pid_start", ""))
 
 
 def alive(record, now=None):
@@ -122,7 +149,7 @@ def alive(record, now=None):
     if beat is None:
         return False
     age = ((now or utcnow()) - beat).total_seconds()
-    return age < lease_seconds() and pid_running(record.get("pid"))
+    return age < lease_seconds() and running(record)
 
 
 def status(record, now=None):
