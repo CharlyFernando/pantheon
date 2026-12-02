@@ -56,7 +56,7 @@ def prompt(slug, item, role, session_id, header, resumed):
         "",
         f"1. Lee tu contrato: {command} role {role}",
         f"2. Lee el ítem completo: {command} show {slug}/{item}",
-        f"3. Haz tu turno según el contrato, en el worktree {header.get('worktree', '')}.",
+        f"3. Haz tu turno según el contrato, en el worktree {header.get('worktree') or store.main_checkout(slug) or ''}.",
         f"4. Publica el resultado con {command} post {slug}/{item} --session {session_id} … (el flujo decide a quién va).",
         "5. Termina después del post. No ejecutes wait ni inbox: Pantheon te relanzará cuando vuelva a ser tu turno.",
         "",
@@ -116,6 +116,8 @@ def run(slug, item, dry_run=False):
             f"python3 -I {agents.SKILL_DIR}/pantheon.py join {slug}/{item} --role {role} --agent {agent} --model {model or '<model>'}"
         )
     worktree = header.get("worktree", "")
+    if not worktree and header.get("kind") == "plan":
+        worktree = store.main_checkout(slug) or ""
     if not worktree or not os.path.isdir(worktree):
         raise Refused(f"the worktree of {slug}/{item} does not exist: {worktree or '(none)'}")
     previous = previous_session(slug, item, role, agent, model)

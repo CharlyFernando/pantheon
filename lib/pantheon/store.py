@@ -169,6 +169,18 @@ def repo_dir(slug, common=None):
     return path
 
 
+def main_checkout(slug):
+    """The main working tree of `slug`'s repo, from its board's `.repo` marker, or None."""
+    try:
+        with open(os.path.join(boards_root(), check_name("repo", slug), ".repo"), encoding="utf-8") as source:
+            common = source.read().strip()
+    except FileNotFoundError:
+        return None
+    if os.path.basename(os.path.normpath(common)) != ".git":
+        return None
+    return os.path.dirname(os.path.normpath(common))
+
+
 def repos():
     """Every repo that has a board, by name."""
     try:

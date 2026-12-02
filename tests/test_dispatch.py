@@ -173,6 +173,15 @@ launch = ["true"]
         self.assertEqual(sessions.every(), [])
         self.assertFalse(os.path.exists(self.record))
 
+    def test_a_plan_runs_in_the_main_checkout_of_its_repo(self):
+        self.ok(self.alpha, "init", "P-1", "--kind", "plan", "--title", "Plan")
+        self.assertEqual(store.read("alpha", "P-1")[0].get("worktree", ""), "")
+        self.ok(self.alpha, "approve", "P-1", "--cast", "planner=fake:m1", "--cast", "reviewer=fake2:m2")
+        header = store.read("alpha", "P-1")[0]
+        self.assertEqual(header["next"], "planner")
+        dry = self.ok(self.alpha, "dispatch", "P-1", "--dry-run")
+        self.assertIn(f"would run in {os.path.realpath(self.alpha)}", dry)
+
     def test_a_missing_binary_frees_the_item(self):
         with open(self.config, "a", encoding="utf-8") as target:
             target.write('[agents.ghost]\nlaunch = ["/nonexistent/agent", "{prompt}"]\n')
