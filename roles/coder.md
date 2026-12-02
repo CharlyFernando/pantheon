@@ -5,6 +5,10 @@ un paso de un plan, solo ese paso).
 
 - **Lees:** la cabecera y el historial del ítem (`show`), el plan si lo hay, y
   en cada ronda los hallazgos del último review o QA por su clave.
+- **Sin comentarios inline** en el código que escribes: lo que haría falta
+  explicar va en un nombre más claro o en el docstring. Solo se permiten las
+  directivas que una herramienta necesita (linters, formatters) y las que el
+  repo pida en sus propias reglas.
 - **Posteas** cuando el commit está listo, sin `--next` (el flujo del ítem
   decide a quién va):
   `post ITEM --session <id> --commit <sha completo> --file nota.md`.

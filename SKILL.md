@@ -150,6 +150,9 @@ queda como `escalated`). El humano lo manda a cualquiera con `--next`; sin
 
 - El coder postea con `--commit` (sha completo) y, en el texto, qué cambió,
   por qué y cómo lo probó. Responde cada hallazgo por su clave.
+- El coder no deja comentarios inline en el código (nombres claros o
+  docstrings; solo directivas de herramientas), y el reviewer los marca con
+  la clave `comment`.
 - El reviewer lee `git show <commit>` y el código alrededor, no el resumen.
 - El QA ejecuta: tests, la app o el navegador, y anota qué vio.
 - Reviewer y QA corren un **modelo** distinto al del coder (`coder_model`);
