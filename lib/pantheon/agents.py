@@ -14,6 +14,11 @@ when the cast names no model. `headless = false` marks an agent that only a
 human joins from its own interface; `enabled = false` keeps an agent out of
 any cast.
 
+`CLAUDE_NO_ATTRIBUTION` and `CODEX_NO_ATTRIBUTION` are the options that keep
+those tools from signing a commit or a PR. Claude wants empty strings instead
+of `false`, which older versions reject; the doubled braces reach it literally
+because argv() formats every item.
+
 The cast of an item maps each role of its flow to `agent` or `agent:model`,
 stored in the header as `cast: coder=claude:claude-opus-5-5 reviewer=gentle`.
 """
@@ -25,13 +30,17 @@ from . import board, store
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+
+CLAUDE_NO_ATTRIBUTION = '{{"attribution": {{"commit": "", "pr": "", "sessionUrl": false}}}}'
+CODEX_NO_ATTRIBUTION = 'commit_attribution=""'
+
 BUILTIN = {
     "claude": {
         "enabled": True,
         "headless": True,
         "model": "",
-        "launch": ["claude", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"],
-        "resume": ["claude", "-p", "--resume", "{session}", "--model", "{model}", "{prompt}"],
+        "launch": ["claude", "-p", "--settings", CLAUDE_NO_ATTRIBUTION, "--session-id", "{session}", "--model", "{model}", "{prompt}"],
+        "resume": ["claude", "-p", "--settings", CLAUDE_NO_ATTRIBUTION, "--resume", "{session}", "--model", "{model}", "{prompt}"],
     },
     "gentle": {
         "enabled": True,
@@ -51,7 +60,7 @@ BUILTIN = {
         "enabled": False,
         "headless": True,
         "model": "",
-        "launch": ["codex", "exec", "--model", "{model}", "{prompt}"],
+        "launch": ["codex", "exec", "-c", CODEX_NO_ATTRIBUTION, "--model", "{model}", "{prompt}"],
         "resume": [],
     },
     "antigravity": {"enabled": True, "headless": False, "model": "", "launch": [], "resume": []},

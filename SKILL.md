@@ -106,6 +106,25 @@ libre, y avisa al humano. Solo lo ejecuta el humano.
   `[elios] notify_only`.
 - `pantheon elios --dry-run` muestra qué lanzaría, sin cambiar nada.
 
+## Autoría: sin atribución a agentes
+
+Ningún commit, MR, PR, comentario del forge ni documento lleva firma o marca de
+agua de un agente, aunque el harness la añada por defecto. La regla completa es
+`rules/autoria.md`, y `join` y `role` la imprimen con el contrato de cada rol
+de agente.
+
+- Los comandos por defecto de `claude` y `codex` desactivan su atribución. Si
+  la config redefine `launch` o `resume`, debe incluir esas opciones. En una
+  sesión interactiva depende de la configuración de cada harness.
+- `post --commit` de un agente revisa ese commit y los que solo están en la
+  rama del ítem, y rechaza el post si alguno acredita a un agente. No
+  reescribe nada. Si git no encuentra el commit, no hay nada que revisar.
+- `pantheon authorship --file pr.md` revisa una descripción antes de dársela
+  al humano; también acepta `-m TEXTO` o `--commit <sha>` (solo ese commit).
+  Sale con 1 y muestra las líneas si encuentra atribución.
+- Detecta formatos de firma conocidos, no cualquier redacción. Los coautores
+  humanos y las menciones técnicas a un producto se permiten.
+
 ## Metadata de un ítem
 
 | Campo | Para qué |

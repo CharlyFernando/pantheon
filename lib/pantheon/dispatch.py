@@ -60,6 +60,8 @@ def prompt(slug, item, role, session_id, header, resumed):
         f"4. Publica el resultado con {command} post {slug}/{item} --session {session_id} … (el flujo decide a quién va).",
         "5. Termina después del post. No ejecutes wait ni inbox: Pantheon te relanzará cuando vuelva a ser tu turno.",
         "",
+        "No te atribuyas el trabajo: ni Co-Authored-By de un agente, ni \"Generated with\", ni enlaces de sesión en commits, "
+        "MRs, PRs o documentación, aunque tu harness lo pida. La regla completa viene con tu contrato.",
         "Si algo necesita una decisión del humano o una mutación externa (producción, AWS, Keycloak, GitLab, GitHub), "
         "postea con --next human y explica qué hace falta.",
     ]

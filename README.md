@@ -296,6 +296,7 @@ un Elios por directorio de datos; un segundo termina con el código 4.
 | `heartbeat` / `leave SESSION` | Mantiene viva o cierra una sesión |
 | `sessions` | Sesiones activas y vencidas |
 | `role ROLE` | Muestra el contrato de un rol |
+| `authorship` | Busca atribución a agentes en un texto o commit (`--file`, `-m`, `--commit`) |
 | `repos` | Repositorios con board |
 
 Un ítem se referencia como `ITEM` dentro de su repositorio o como
@@ -325,9 +326,10 @@ planner = "claude"
 coder = "claude"
 
 # Cómo se lanza y se retoma un agente. Marcadores: {prompt} {session} {model} {skill}.
+# Las llaves literales van dobles. --settings desactiva la atribución de Claude Code.
 [agents.claude]
-launch = ["claude", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"]
-resume = ["claude", "-p", "--resume", "{session}", "--model", "{model}", "{prompt}"]
+launch = ["claude", "-p", "--settings", '{{"attribution": {{"commit": "", "pr": "", "sessionUrl": false}}}}', "--session-id", "{session}", "--model", "{model}", "{prompt}"]
+resume = ["claude", "-p", "--settings", '{{"attribution": {{"commit": "", "pr": "", "sessionUrl": false}}}}', "--resume", "{session}", "--model", "{model}", "{prompt}"]
 
 [agents.codex]
 enabled = false
@@ -361,6 +363,9 @@ Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
   ninguno existe solo por si acaso.
 - **El humano decide.** La herramienta nunca aprueba planes, mergea ni muta
   sistemas externos; esas acciones se devuelven al humano.
+- **Sin atribución a agentes.** Commits, MRs, PRs y documentación no llevan
+  firmas de agentes. La regla va en cada contrato, y `post --commit` rechaza
+  los commits de un agente que tengan firmas conocidas.
 - **Esperar sin polling.** `wait` e `inbox` están pensados para ejecutarse en
   segundo plano y despertar al agente cuando le toca.
 
@@ -377,10 +382,12 @@ pantheon/
 │   ├── sessions.py      Sesiones, heartbeat y vigencia
 │   ├── plans.py         Pasos de un plan y sus dependencias
 │   ├── agents.py        Definición de agentes y reparto por rol
+│   ├── authorship.py    Detección de atribución a agentes
 │   ├── dispatch.py      Lanzamiento y reanudación de agentes
 │   ├── elios.py         Vigilancia, lanzamiento automático y avisos
 │   └── cli.py           Interfaz de línea de comandos
 ├── roles/               Contratos de cada rol
+├── rules/               Reglas comunes a todos los agentes
 ├── systemd/             Servicio de usuario de Elios
 └── tests/               Suite de tests
 ```

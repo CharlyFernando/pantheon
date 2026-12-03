@@ -11,9 +11,10 @@ import subprocess
 import sys
 import time
 
-from . import agents, board, dispatch, elios, plans, sessions, store
+from . import agents, authorship, board, dispatch, elios, plans, sessions, store
 
 ROLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "roles")
+COMMON_RULES = os.path.join(os.path.dirname(ROLES_DIR), "rules", "autoria.md")
 AGENT_ROLES = tuple(r for r in board.ROLES if r != "human")
 BEAT_SECONDS = 30
 
@@ -47,11 +48,16 @@ def identity(args, required=True):
 
 
 def role_contract(role):
+    """The contract of `role`; an agent's also carries the common rules."""
     try:
         with open(os.path.join(ROLES_DIR, f"{role}.md"), encoding="utf-8") as source:
-            return source.read().strip()
+            contract = source.read().strip()
     except FileNotFoundError:
         return ""
+    if role == "human":
+        return contract
+    with open(COMMON_RULES, encoding="utf-8") as source:
+        return f"{contract}\n\n{source.read().strip()}"
 
 
 def resolve(ref, explicit_repo=None):
@@ -349,12 +355,39 @@ def helper_models(values, aliases):
     return helpers
 
 
+def refuse_attribution(slug, item, commit):
+    header, _ = read_existing(slug, item)
+    found = authorship.check_commit(header.get("worktree"), commit, header.get("branch", ""))
+    if found:
+        lines = "\n".join(f"  {sha}: {line}" for sha, line in found)
+        raise Failure(
+            f"these commits credit an agent:\n{lines}\n"
+            "fix them if they are not pushed; otherwise post with --next human and no --commit"
+        )
+
+
+def cmd_authorship(args):
+    if args.commit:
+        cwd = os.getcwd()
+        if not authorship.commits_to_check(cwd, args.commit):
+            raise Failure(f"no commit {args.commit} here")
+        found = [f"{sha}: {line}" for sha, line in authorship.check_commit(cwd, args.commit)]
+    else:
+        found = authorship.find(text_of(args))
+    if found:
+        raise Failure("agent attribution found:\n" + "\n".join(f"  {line}" for line in found))
+    print("no agent attribution")
+    return 0
+
+
 def cmd_post(args):
     slug, item = resolve(args.item, args.repo)
     text = text_of(args)
     if not text.strip():
         raise Failure("a post needs -m TEXT or --file PATH")
     role, record = identity(args)
+    if args.commit and role != "human":
+        refuse_attribution(slug, item, args.commit)
     with store.locked(slug):
         header, history = read_existing(slug, item)
         try:
@@ -871,6 +904,13 @@ def parser():
     listing_sessions = commands.add_parser("sessions", help="every live or stale session")
     listing_sessions.add_argument("--all", action="store_true", help="also the sessions that left")
     listing_sessions.set_defaults(run=cmd_sessions)
+
+    author = commands.add_parser("authorship", help="check a text or a commit for agent attribution")
+    source = author.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", help="an MR or PR description, or a comment")
+    source.add_argument("-m", "--message")
+    source.add_argument("--commit", help="a commit of the repo in the current directory")
+    author.set_defaults(run=cmd_authorship)
 
     role = commands.add_parser("role", help="print a role's contract")
     role.add_argument("name", choices=board.ROLES)
