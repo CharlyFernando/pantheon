@@ -114,6 +114,10 @@ def complete_cast(flow, given):
         if not spec.get("enabled", True):
             raise ValueError(f"agent {agent} is disabled in the config")
         cast[role] = (agent, model or spec.get("model", ""))
+    aliases = store.load_config().get("models", {}).get("aliases", {})
+    for role, (agent, model) in cast.items():
+        if role in board.CHECKERS or model:
+            cast[role] = (agent, board.exact_model(model, aliases))
     producer = cast.get(flow[0], ("", ""))[1]
     for role in board.CHECKERS:
         if role in cast and board.same_model(cast[role][1], producer):

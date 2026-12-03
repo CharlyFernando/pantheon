@@ -54,7 +54,7 @@ class Sessions(Env):
         mismatch = self.cli(self.alpha, "post", "A-1", "--session", coder, "--role", "reviewer", "--next", "human", "-m", "x")
         self.assertIn("plays coder", mismatch.stderr)
 
-        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "reviewer", "--commit", "abc", "-m", "done")
+        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "reviewer", "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", "done")
         header, history = store.read("alpha", "A-1")
         self.assertIn(f"## turn 1 · coder@claude [{coder}] → reviewer", history)
         self.assertIn("- model: claude-opus-5-5", history)
@@ -65,13 +65,13 @@ class Sessions(Env):
     def test_the_session_can_come_from_the_environment(self):
         coder = self.join(self.alpha, "coder", "A-1")
         self.env["PANTHEON_SESSION"] = coder
-        self.ok(self.alpha, "post", "A-1", "--next", "reviewer", "-m", "via env")
+        self.ok(self.alpha, "post", "A-1", "--next", "reviewer", "-m", "via env", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         self.assertIn(f"[{coder}]", store.read("alpha", "A-1")[1])
 
     def test_a_live_holder_blocks_others_and_a_stale_one_does_not(self):
         first = self.join(self.alpha, "coder", "A-1")
         second = self.join(self.alpha, "coder", agent="gentle")
-        blocked = self.cli(self.alpha, "post", "A-1", "--session", second, "--next", "reviewer", "-m", "mine")
+        blocked = self.cli(self.alpha, "post", "A-1", "--session", second, "--next", "reviewer", "-m", "mine", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         self.assertEqual(blocked.returncode, 1)
         self.assertIn(f"held by session {first}", blocked.stderr)
         self.assertEqual(self.cli(self.alpha, "claim", "A-1", "--session", second).returncode, 1)
@@ -81,7 +81,7 @@ class Sessions(Env):
         self.assertIn("stale", self.ok(self.alpha, "sessions"))
         self.ok(self.alpha, "claim", "A-1", "--session", second)
         self.assertEqual(store.read("alpha", "A-1")[0]["holder"], second)
-        self.ok(self.alpha, "post", "A-1", "--session", second, "--next", "reviewer", "-m", "taken over")
+        self.ok(self.alpha, "post", "A-1", "--session", second, "--next", "reviewer", "-m", "taken over", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
 
     def test_the_lease_comes_from_the_config(self):
         with open(self.config, "a", encoding="utf-8") as target:
@@ -97,7 +97,7 @@ class Sessions(Env):
 
     def test_inbox_skips_an_item_another_live_session_holds(self):
         coder = self.join(self.alpha, "coder", "A-1")
-        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "reviewer", "-m", "review it")
+        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "reviewer", "-m", "review it", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         first = self.join(self.alpha, "reviewer", "A-1", agent="gentle")
         second = self.join(self.alpha, "reviewer", agent="opencode")
         mine = self.ok(self.alpha, "inbox", "--session", first, "--timeout", "1")

@@ -194,7 +194,10 @@ def hold(slug, item, role, record):
 
     with store.locked(slug):
         header, history = store.read(slug, item)
-        board.check_claim(header, role, record["id"], holder_alive(header), record.get("model"))
+        board.check_claim(
+            header, role, record["id"], holder_alive(header), record.get("model"), history,
+            store.load_config().get("models", {}).get("aliases", {}),
+        )
         header["holder"] = record["id"]
         store.write(slug, item, header, history)
 

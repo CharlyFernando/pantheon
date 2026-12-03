@@ -92,8 +92,11 @@ def read_existing(slug, item):
 
 def text_of(args):
     if getattr(args, "file", None):
-        with open(args.file, encoding="utf-8") as source:
-            return source.read()
+        try:
+            with open(args.file, encoding="utf-8") as source:
+                return source.read()
+        except (OSError, UnicodeError) as error:
+            raise Failure(f"cannot read {args.file}: {error}") from error
     return getattr(args, "message", None) or ""
 
 
@@ -143,6 +146,10 @@ def cmd_init(args):
     if not slug:
         raise Failure("not inside a git repo; name the repo with --repo")
     store.check_name("item", args.item)
+    board.parse_flow(args.flow, args.kind)
+    store.validate_header(vars(args))
+    if args.max_rounds < 1:
+        raise Failure("--max-rounds must be positive")
     store.repo_dir(slug, common)
     with store.locked(slug):
         path = store.item_path(slug, args.item)
@@ -170,7 +177,7 @@ def cmd_init(args):
                     f"plan {args.plan} v{plan_header.get('plan_version', '0')} is not approved by the human"
                 )
             steps = plans.read_steps(plan_header.get("steps"))
-            if steps and args.step not in steps:
+            if args.step not in steps:
                 raise Failure(f"plan {args.plan} has no step {args.step}")
             pairs = [(name, h) for _, name, h, _ in store.items([slug])]
             if any(h.get("plan") == args.plan and h.get("step") == str(args.step) for _, h in pairs):
@@ -292,8 +299,7 @@ def cmd_elios(args):
 
 def cmd_plan(args):
     slug, item = resolve(args.item, args.repo)
-    with open(args.file, encoding="utf-8") as source:
-        text = source.read()
+    text = text_of(args)
     if not text.strip():
         raise Failure("the plan is empty")
     role, record = identity(args)
@@ -311,10 +317,36 @@ def cmd_plan(args):
             header["steps"] = plans.format_steps(plans.parse_steps(text))
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
-        store.write_text(store.plan_path(slug, item), text.strip() + "\n")
+        header["approved_version"] = ""
         store.write(slug, item, header, history)
+        store.write_text(store.plan_path(slug, item), text.strip() + "\n")
     print(f"plan {slug}/{item} v{header['plan_version']}")
     return 0
+
+
+def current_commit(header, supplied=None):
+    """Validate against the declared branch, not whichever branch is checked out."""
+    worktree, branch = header.get("worktree"), header.get("branch", "")
+    tip = store.git(worktree, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}") if worktree and branch else None
+    commit = store.git(worktree, "rev-parse", "--verify", f"{supplied}^{{commit}}") if worktree and supplied else None
+    if not commit or commit != tip:
+        raise ValueError("the commit must exist and be the tip of the item's branch")
+    return commit
+
+
+def model_aliases():
+    return store.load_config().get("models", {}).get("aliases", {})
+
+
+def helper_models(values, aliases):
+    helpers = []
+    for value in values or []:
+        agent, sep, model = value.partition(":")
+        if not sep or not agent or not model:
+            raise ValueError("--helper requires agent:model")
+        store.check_name("helper agent", agent)
+        helpers.append(f"{agent}:{board.exact_model(model, aliases)}")
+    return helpers
 
 
 def cmd_post(args):
@@ -326,18 +358,35 @@ def cmd_post(args):
     with store.locked(slug):
         header, history = read_existing(slug, item)
         try:
+            aliases = model_aliases()
+            commit = args.commit
+            if header.get("kind", "change") != "plan":
+                if role == "coder" and args.next != "human":
+                    commit = current_commit(header, commit)
+                elif role == "coder" and commit:
+                    commit = current_commit(header, commit)
+                elif role in board.CHECKERS and args.verdict:
+                    evaluated = current_commit(header, commit or header.get("commit"))
+                    if evaluated != header.get("commit"):
+                        raise ValueError("the evaluated commit is not the current coder commit")
+                    commit = None
+            model = record.get("model") if record else None
+            if model:
+                model = board.exact_model(model, aliases)
             header, history = board.apply_post(
                 header,
                 history,
                 role,
                 args.next,
                 text,
-                commit=args.commit,
+                commit=commit,
                 verdict=args.verdict,
                 findings=(args.findings or "").split(","),
                 agent=record["agent"] if record else None,
                 session_id=record["id"] if record else None,
-                model=record.get("model") if record else None,
+                model=model,
+                helpers=helper_models(args.helper, aliases),
+                aliases=aliases,
                 live_holder=sessions.holder_alive(header),
             )
         except (PermissionError, ValueError) as e:
@@ -351,12 +400,15 @@ def cmd_post(args):
     return 0
 
 
-def available(header, role, after_turn, record):
+def available(header, role, after_turn, record, history=""):
     """Whether the turn is `role`'s past `after_turn` and no other live session holds it."""
     if not board.ready(header, role, after_turn):
         return False
-    if record and role in board.CHECKERS and board.same_model(record.get("model"), header.get("coder_model")):
-        return False
+    if record and role in board.CHECKERS:
+        try:
+            board.check_model(header, history, role, record.get("model"), model_aliases())
+        except (PermissionError, ValueError):
+            return False
     holder = sessions.holder_alive(header)
     return not holder or (record is not None and holder == record["id"])
 
@@ -407,7 +459,7 @@ def cmd_wait(args):
             header, history = store.read(slug, item)
         except (OSError, ValueError):
             header, history = {}, ""
-        if header and available(header, role, args.after_turn, record):
+        if header and available(header, role, args.after_turn, record, history):
             print_item(slug, header, board.last_post(history))
             return 0
         if deadline is not None and time.monotonic() >= deadline:
@@ -438,7 +490,7 @@ def cmd_inbox(args):
         pending = [
             (slug, name, header, history)
             for slug, name, header, history in store.items(slugs)
-            if available(header, role, 0, record)
+            if available(header, role, -1, record, history)
             or (f"{slug}/{name}" in current and already.get(f"{slug}/{name}") != current[f"{slug}/{name}"])
         ]
         if pending:
@@ -459,7 +511,7 @@ def take(slug, item, role, record):
     read_existing(slug, item)
     try:
         sessions.hold(slug, item, role, record)
-    except PermissionError as e:
+    except (PermissionError, ValueError) as e:
         raise Failure(e) from e
 
 
@@ -538,7 +590,7 @@ def cmd_heartbeat(args):
         record = sessions.require(args.session)
     except ValueError as e:
         raise Failure(e) from e
-    print(f"{record['id']} alive")
+    print(f"{record['id']} {sessions.status(record)}")
     return 0
 
 
@@ -629,7 +681,7 @@ def cmd_list(args):
             plan_cell(h),
             h.get("updated", ""),
         )
-        for slug, name, h, _ in store.items(scope(args))
+        for slug, name, h, _ in store.items(scope(args), warn=True)
         if not args.role or h.get("next") == args.role
     ]
     table(("ITEM", "TITLE", "TURN", "NEXT", "HOLDER", "VERDICT", "MR", "PLAN", "UPDATED"), rows)
@@ -724,6 +776,7 @@ def parser():
     post.add_argument("item")
     post.add_argument("--next", choices=board.ROLES, help="default: the flow; agents may only escalate to human")
     post.add_argument("--commit")
+    post.add_argument("--helper", action="append", help="coder helper agent:model, repeatable")
     post.add_argument("--verdict", choices=board.VERDICTS)
     post.add_argument("--findings")
     post.add_argument("--mr", help="record the MR or PR number")
@@ -829,7 +882,7 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         return args.run(args) or 0
-    except (Failure, ValueError) as e:
+    except (Failure, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

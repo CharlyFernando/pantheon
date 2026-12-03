@@ -30,7 +30,12 @@ def main():
     runs = sum(1 for line in open(record, encoding="utf-8") if f" {role} " in line)
     command = [sys.executable, "-I", SCRIPT, "post", item]
     if role == "coder":
-        command += ["--commit", f"c{runs}", "-m", f"round {runs}"]
+        subprocess.run(
+            ("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", f"round {runs}"),
+            check=True, capture_output=True,
+        )
+        commit = subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip()
+        command += ["--commit", commit, "-m", f"round {runs}"]
     else:
         verdicts = os.environ.get(f"FAKE_{role.upper()}", "APPROVED" if role == "reviewer" else "PASSED").split(",")
         verdict = verdicts[min(runs, len(verdicts)) - 1]

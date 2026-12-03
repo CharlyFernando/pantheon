@@ -16,6 +16,8 @@ from pantheon import board, store
 
 def post(state, role, text="x", wanted=None, **kw):
     header, history = state
+    if role == "coder" and header.get("kind") != "plan":
+        kw.setdefault("commit", "test-commit")
     return board.apply_post(header, history, role, wanted, text, **kw)
 
 
@@ -118,7 +120,7 @@ class FlowCli(Env):
     def test_a_full_cycle_with_three_agents(self):
         self.ok(self.alpha, "init", "A-1")
         coder = self.join(self.alpha, "coder", "A-1", model="claude-opus-5-5")
-        self.ok(self.alpha, "post", "A-1", "--session", coder, "--commit", "abc", "-m", "done")
+        self.ok(self.alpha, "post", "A-1", "--session", coder, "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", "done")
         same = self.ok(self.alpha, "join", "A-1", "--role", "reviewer", "--agent", "claude", "--model", "claude-opus-5-5")
         self.assertIn("runs another model", same)
         same_id = same.split()[1]
@@ -143,7 +145,7 @@ class FlowCli(Env):
     def test_a_wrong_next_is_refused_and_join_needs_a_model(self):
         self.ok(self.alpha, "init", "A-1")
         coder = self.join(self.alpha, "coder", "A-1")
-        wrong = self.cli(self.alpha, "post", "A-1", "--session", coder, "--next", "qa", "-m", "x")
+        wrong = self.cli(self.alpha, "post", "A-1", "--session", coder, "--next", "qa", "-m", "x", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         self.assertIn("only the human redirects", wrong.stderr)
         self.assertEqual(self.cli(self.alpha, "join", "--role", "qa", "--agent", "claude").returncode, 2)
 

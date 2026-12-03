@@ -90,7 +90,7 @@ class StepCli(Env):
     def finish(self, item):
         """Run an item's whole default flow to PASSED."""
         coder = self.join(self.alpha, "coder", item, model="m-coder")
-        self.ok(self.alpha, "post", item, "--session", coder, "--commit", "abc", "-m", "done")
+        self.ok(self.alpha, "post", item, "--session", coder, "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", "done")
         reviewer = self.join(self.alpha, "reviewer", item, agent="gentle", model="m-review")
         self.ok(self.alpha, "post", item, "--session", reviewer, "--verdict", "APPROVED", "-m", "ok")
         qa = self.join(self.alpha, "qa", item, agent="opencode", model="m-qa")
