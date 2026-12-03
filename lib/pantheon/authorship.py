@@ -15,7 +15,7 @@ from . import store
 
 AGENT = (
     r"(?:claude(?:[ -](?:code|opus|sonnet|haiku|fable)\b[^<]*)?"
-    r"|anthropic|(?:openai )?codex(?: cli)?|openai|chatgpt|gpt-[\w.]+"
+    r"|anthropic|(?:openai )?codex(?: cli)?|openai|chatgpt|gpt(?:-[\w.]+)?"
     r"|(?:github )?copilot|gemini(?: cli| code assist)?|(?:google )?antigravity"
     r"|opencode|gentle[ -]shell|cursor(?: agent)?|deepseek[\w .-]*)"
 )

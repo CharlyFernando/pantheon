@@ -36,6 +36,18 @@ class Signatures(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(authorship.find(f"Fix login\n\n{line}\n"), [line])
 
+    def test_a_bare_agent_name_is_a_signature(self):
+        for line in (
+            "Co-Authored-By: GPT",
+            "Generated with GPT",
+            "Co-Authored-By: Claude",
+            "Co-Authored-By: Codex",
+            "Co-Authored-By: Gemini",
+            "Generated with Copilot",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(authorship.find(f"Fix login\n\n{line}\n"), [line])
+
     def test_agent_mailboxes_are_concrete_identities(self):
         for line in (
             "Co-authored-by: Claude <noreply@anthropic.com>",
