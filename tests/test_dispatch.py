@@ -319,7 +319,7 @@ class RolePermissions(DispatchEnv):
         from pantheon import dispatch
 
         with open(self.config, "a", encoding="utf-8") as target:
-            target.write('[agents.slow]\nlaunch = ["sleep", "30", "{prompt}"]\n')
+            target.write('[agents.slow]\nlaunch = ["sh", "-c", "(trap \'\' TERM; exec sleep 30) & wait", "x", "{prompt}"]\n')
         self.approve(coder="slow:m1")
         real = sessions.touch
         launched = []
@@ -335,6 +335,7 @@ class RolePermissions(DispatchEnv):
                 dispatch.run("alpha", "A-1")
         self.assertEqual(len(launched), 1)
         self.assertFalse(sessions.pid_running(launched[0]))
+        self.assertFalse(sessions.group_alive(launched[0]))
         self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
 
     def test_a_left_session_whose_process_still_runs_blocks_a_launch_and_leave_stops_it(self):
@@ -349,6 +350,22 @@ class RolePermissions(DispatchEnv):
         self.ok(self.alpha, "leave", record["id"])
         sleeper.wait(timeout=10)
         self.assertEqual(sessions.load(record["id"])["state"], "left")
+
+    def test_a_group_is_confirmed_gone_only_when_every_process_is(self):
+        from unittest import mock
+
+        leader = subprocess.Popen(
+            ("sh", "-c", "(trap '' TERM; exec sleep 30) & exit 0"), start_new_session=True
+        )
+        leader.wait()
+        self.assertTrue(sessions.group_alive(leader.pid))
+        self.assertFalse(sessions.pid_running(leader.pid))
+        record = {"mode": "headless", "pid": leader.pid, "pid_start": ""}
+        self.assertTrue(sessions.running(record))
+        with mock.patch.object(sessions.os, "killpg", side_effect=PermissionError):
+            self.assertFalse(sessions.stop_group(leader.pid))
+        self.assertTrue(sessions.stop_group(leader.pid, grace=0.2))
+        self.assertFalse(sessions.group_alive(leader.pid))
 
     def test_a_new_round_is_not_a_retry(self):
         self.env["FAKE_REVIEWER"] = "CHANGES_REQUESTED,APPROVED"

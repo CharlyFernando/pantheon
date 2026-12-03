@@ -145,8 +145,11 @@ def pid_running(pid, start=""):
 
 
 def running(record):
-    """Whether the process the session recorded, if any, still runs."""
-    return pid_running(record.get("pid"), record.get("pid_start", ""))
+    """Whether the process the session recorded, if any, or its process group still runs."""
+    pid = record.get("pid")
+    if pid_running(pid, record.get("pid_start", "")):
+        return True
+    return bool(pid) and record.get("mode") == "headless" and group_alive(pid)
 
 
 def alive(record, now=None):
@@ -220,18 +223,53 @@ def every():
     return sorted(found, key=lambda r: r.get("started", ""))
 
 
-def stop_group(pid, grace=5.0):
-    """End the process group of `pid`: SIGTERM, then SIGKILL after `grace` seconds."""
+def group_alive(pgid):
+    """Whether a process other than a zombie still belongs to the process group `pgid`."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        try:
+            os.killpg(int(pgid), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as source:
+                fields = source.read().rpartition(")")[2].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[0] not in ("Z", "X") and fields[2] == str(int(pgid)):
+            return True
+    return False
+
+
+def stop_group(pid, grace=5.0, process=None):
+    """End every process of the group of `pid`: SIGTERM, then SIGKILL after `grace` seconds.
+
+    True once no process of the group remains; False when that cannot be
+    confirmed (a signal was refused or something survived SIGKILL). `process`
+    is the Popen of the leader, collected as it ends.
+    """
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
         try:
             os.killpg(int(pid), sig)
-        except (ProcessLookupError, PermissionError):
-            return
+        except ProcessLookupError:
+            return not group_alive(pid)
+        except PermissionError:
+            return False
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
-            if not pid_running(pid):
-                return
+            if process:
+                process.poll()
+            if not group_alive(pid):
+                return True
             time.sleep(0.05)
+    return not group_alive(pid)
 
 
 def harness_id(log_path):

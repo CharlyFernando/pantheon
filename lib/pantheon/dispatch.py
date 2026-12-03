@@ -39,6 +39,10 @@ class Refused(Exception):
     """The item cannot be dispatched now; the message says why."""
 
 
+class Stuck(Refused):
+    """A launched process could not be confirmed gone; the item stays held."""
+
+
 class Busy(Refused):
     """Another session is still at work; the same dispatch may succeed later."""
 
@@ -217,6 +221,8 @@ def run(slug, item, dry_run=False):
         raise Refused(str(e)) from e
     try:
         return start(slug, item, role, agent, model, spec, header, record, template, worktree, harness, resumes, retry)
+    except Stuck:
+        raise
     except BaseException:
         permissions.remove_settings(record["id"])
         sessions.save({**(sessions.load(record["id"]) or record), "state": "left", "heartbeat": sessions.stamp()})
@@ -256,8 +262,9 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             launched_turn=header.get("turn", "0"),
             harness_session=harness,
         )
-    except BaseException:
-        sessions.stop_group(process.pid)
+    except BaseException as e:
+        if not sessions.stop_group(process.pid, process=process):
+            raise Stuck(f"could not stop the process group {process.pid} of {agent} after {e}; {slug}/{item} stays held") from e
         process.wait()
         raise
     verb = "resumed" if resumes else "launched"
