@@ -264,11 +264,31 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
         )
     except BaseException as e:
         if not sessions.stop_group(process.pid, process=process):
+            remember_stuck(record, process, log_path, header)
             raise Stuck(f"could not stop the process group {process.pid} of {agent} after {e}; {slug}/{item} stays held") from e
         process.wait()
         raise
     verb = "resumed" if resumes else "launched"
     return f"{verb} {board.signature(role, agent, record['id'])} on {slug}/{item} (pid {process.pid}, log {log_path})"
+
+
+def remember_stuck(record, process, log_path, header):
+    """Save the identity of a process that could not be stopped, so nothing launches over it."""
+    try:
+        sessions.save(
+            {
+                **record,
+                "pid": process.pid,
+                "pgid": process.pid,
+                "pid_start": sessions.process_stat(process.pid)[1],
+                "log": log_path,
+                "launched_turn": header.get("turn", "0"),
+                "stuck": True,
+                "heartbeat": sessions.stamp(),
+            }
+        )
+    except OSError:
+        pass
 
 
 def release(slug, item, session_id):

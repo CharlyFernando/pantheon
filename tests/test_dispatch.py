@@ -351,6 +351,35 @@ class RolePermissions(DispatchEnv):
         sleeper.wait(timeout=10)
         self.assertEqual(sessions.load(record["id"])["state"], "left")
 
+    def test_an_unconfirmed_stop_after_a_failed_save_keeps_the_identity_and_the_hold(self):
+        from unittest import mock
+
+        from pantheon import dispatch
+
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.slow]\nlaunch = ["sh", "-c", "sleep 30", "x"]\n')
+        self.approve(coder="slow:m1")
+        real = sessions.touch
+        launched = []
+
+        def failing(record, **changes):
+            if changes.get("pid"):
+                launched.append(changes["pid"])
+                raise OSError("disk full")
+            return real(record, **changes)
+
+        real_stop = sessions.stop_group
+        with mock.patch.object(sessions, "touch", failing), mock.patch.object(sessions, "stop_group", lambda *a, **k: False):
+            with self.assertRaises(dispatch.Stuck):
+                dispatch.run("alpha", "A-1")
+        self.addCleanup(real_stop, launched[0], 0.2)
+        header = store.read("alpha", "A-1")[0]
+        saved = sessions.load(header["holder"])
+        self.assertEqual((saved["pid"], saved["pgid"], saved["state"], saved["stuck"]), (launched[0], launched[0], "active", True))
+        self.assertTrue(sessions.running(saved))
+        self.assertEqual(dispatch.running_attempt("alpha", "A-1")["id"], saved["id"])
+        self.assertRaises(dispatch.Busy, dispatch.run, "alpha", "A-1")
+
     def test_a_group_is_confirmed_gone_only_when_every_process_is(self):
         from unittest import mock
 
