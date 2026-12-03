@@ -5,66 +5,71 @@ config. `launch` starts a new conversation and `resume` continues one; both
 are argv lists whose items may hold these placeholders:
 
     {prompt}   the instructions for this turn
-    {session}  the agent's own conversation id (a UUID Pantheon chooses)
+    {session}  the agent's own conversation id (a UUID Pantheon chooses, or the
+               one a Codex first turn reports with --json)
     {model}    the model of the role, from the cast
     {skill}    the Pantheon skill directory
+    {settings} the Claude settings file generated for the role (permissions.py)
+    {sandbox}, {board}, {writable}
+               the Codex sandbox of the role, the board directory it may
+               write to, and the `-c` override that grants it
 
-An argv item that is exactly "{model}" is dropped, with the flag before it,
-when the cast names no model. `headless = false` marks an agent that only a
+`resume` is derived from `launch` when omitted; `[]` says the agent cannot
+resume. `codex_home` sets CODEX_HOME for that agent.
+
+An argv item that is exactly one placeholder with an empty value (the model
+of a cast that names none, `{board}` of a coder) is dropped, with the flag
+before it. `headless = false` marks an agent that only a
 human joins from its own interface; `enabled = false` keeps an agent out of
 any cast.
 
-`CLAUDE_NO_ATTRIBUTION` and `CODEX_NO_ATTRIBUTION` are the options that keep
-those tools from signing a commit or a PR. Claude wants empty strings instead
-of `false`, which older versions reject; the doubled braces reach it literally
-because argv() formats every item.
+`CODEX_NO_ATTRIBUTION` keeps Codex from signing a commit. The settings
+generated for Claude (permissions.py) carry the empty attribution that keeps
+it from signing commits and PRs.
 
 The cast of an item maps each role of its flow to `agent` or `agent:model`,
 stored in the header as `cast: coder=claude:claude-opus-5-5 reviewer=gentle`.
 """
 
+import json
 import os
 import shlex
+import string
 
 from . import board, store
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-CLAUDE_NO_ATTRIBUTION = '{{"attribution": {{"commit": "", "pr": "", "sessionUrl": false}}}}'
 CODEX_NO_ATTRIBUTION = 'commit_attribution=""'
+SANDBOX_OVERRIDE = 'sandbox_mode="{sandbox}"'
 
 BUILTIN = {
     "claude": {
-        "enabled": True,
-        "headless": True,
-        "model": "",
-        "launch": ["claude", "-p", "--settings", CLAUDE_NO_ATTRIBUTION, "--session-id", "{session}", "--model", "{model}", "{prompt}"],
-        "resume": ["claude", "-p", "--settings", CLAUDE_NO_ATTRIBUTION, "--resume", "{session}", "--model", "{model}", "{prompt}"],
+        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "{prompt}"],
     },
     "gentle": {
-        "enabled": True,
-        "headless": True,
-        "model": "",
         "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
         "resume": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
     },
     "opencode": {
-        "enabled": True,
-        "headless": True,
-        "model": "",
         "launch": ["opencode", "run", "--session", "{session}", "--model", "{model}", "{prompt}"],
         "resume": ["opencode", "run", "--session", "{session}", "--model", "{model}", "{prompt}"],
     },
     "codex": {
         "enabled": False,
-        "headless": True,
-        "model": "",
-        "launch": ["codex", "exec", "-c", CODEX_NO_ATTRIBUTION, "--model", "{model}", "{prompt}"],
-        "resume": [],
+        "launch": [
+            "codex", "exec", "--json", "-c", CODEX_NO_ATTRIBUTION, "--sandbox", "{sandbox}", "--add-dir", "{board}",
+            "--model", "{model}", "{prompt}",
+        ],
+        "resume": [
+            "codex", "exec", "resume", "--json", "-c", CODEX_NO_ATTRIBUTION, "-c", SANDBOX_OVERRIDE, "-c", "{writable}",
+            "--model", "{model}", "{session}", "{prompt}",
+        ],
     },
-    "antigravity": {"enabled": True, "headless": False, "model": "", "launch": [], "resume": []},
+    "antigravity": {"headless": False},
 }
+PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable")
 
 
 def definitions():
@@ -72,8 +77,52 @@ def definitions():
     configured = store.load_config().get("agents", {})
     merged = {}
     for name in dict.fromkeys(list(BUILTIN) + list(configured)):
-        merged[name] = {**{"enabled": True, "headless": True, "model": "", "launch": [], "resume": []}, **BUILTIN.get(name, {}), **configured.get(name, {})}
+        spec = {**{"enabled": True, "headless": True, "model": "", "launch": [], "resume": None}, **BUILTIN.get(name, {})}
+        spec.update(configured.get(name, {}))
+        if spec["resume"] is None:
+            spec["resume"] = derive_resume(spec["launch"])
+        merged[name] = spec
     return merged
+
+
+def derive_resume(launch):
+    """The command that continues a conversation, from the one that starts it, or [] when none can.
+
+    `--session-id` becomes `--resume`; a command that never names the
+    conversation (Codex) continues it with `exec resume {session}`.
+    """
+    if not launch:
+        return []
+    if any("{session}" in part for part in launch):
+        return ["--resume" if part == "--session-id" else part for part in launch]
+    if "exec" in launch:
+        at = launch.index("exec") + 1
+        return launch[:at] + ["resume", "{session}"] + codex_resume_options(launch[at:])
+    return []
+
+
+def codex_resume_options(options):
+    """`options` of `codex exec` as `codex exec resume` takes them.
+
+    `resume` has no --sandbox or --add-dir: they become `-c` overrides.
+    """
+    converted = []
+    skip = False
+    for index, part in enumerate(options):
+        if skip:
+            skip = False
+            continue
+        value = options[index + 1] if index + 1 < len(options) else ""
+        if part == "--sandbox" and value:
+            converted += ["-c", SANDBOX_OVERRIDE if value == "{sandbox}" else f'sandbox_mode="{value}"']
+            skip = True
+        elif part == "--add-dir" and value:
+            roots = "{writable}" if value == "{board}" else f"sandbox_workspace_write.writable_roots={json.dumps([value])}"
+            converted += ["-c", roots]
+            skip = True
+        else:
+            converted.append(part)
+    return converted
 
 
 def definition(name):
@@ -134,12 +183,32 @@ def complete_cast(flow, given):
     return cast
 
 
-def argv(template, prompt, session, model, skill=SKILL_DIR):
-    """The command line of `template` with its placeholders filled."""
-    values = {"prompt": prompt, "session": session, "model": model, "skill": skill}
+def check_template(template, name="the command"):
+    """ValueError when `template` is empty or uses a placeholder Pantheon does not fill."""
+    if not template or not all(isinstance(part, str) for part in template):
+        raise ValueError(f"{name} is a non-empty list of strings")
+    for part in template:
+        try:
+            fields = [field for _, field, _, _ in string.Formatter().parse(part) if field is not None]
+        except ValueError as e:
+            raise ValueError(f"{name}: {part!r} is not a valid template: {e}") from e
+        for field in fields:
+            if field not in PLACEHOLDERS:
+                raise ValueError(f"{name}: unknown placeholder {{{field}}}; they are {', '.join(PLACEHOLDERS)}")
+
+
+def argv(template, prompt, session, model, skill=SKILL_DIR, **extra):
+    """The command line of `template` with its placeholders filled.
+
+    An item that is exactly one placeholder whose value is empty is dropped,
+    with the flag before it.
+    """
+    values = {name: "" for name in PLACEHOLDERS}
+    values.update(prompt=prompt, session=session, model=model, skill=skill, **extra)
     filled = []
     for part in template:
-        if part == "{model}" and not model:
+        bare = part[1:-1] if part.startswith("{") and part.endswith("}") else None
+        if bare in values and not values[bare]:
             if filled and filled[-1].startswith("-"):
                 filled.pop()
             continue

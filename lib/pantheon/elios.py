@@ -193,7 +193,7 @@ class Elios:
     def watch_holder(self, slug, name, header):
         """Beat for a launched agent that still runs; free the item of a dead session."""
         holder = header["holder"]
-        record = sessions.load(holder)
+        record = sessions.settle(sessions.load(holder))
         if record and record.get("state") == "active" and record.get("pid") and sessions.running(record):
             if record.get("mode") == "headless":
                 beat = sessions.parse_stamp(record.get("heartbeat"))
@@ -207,16 +207,14 @@ class Elios:
             current, history = store.read(slug, name)
             if current.get("holder") != holder or sessions.holder_alive(current):
                 return
-            record = sessions.load(holder)
-            died = bool(record and record.get("mode") == "headless" and not sessions.running(record))
+            record = sessions.settle(sessions.load(holder))
+            died = bool(record and record.get("mode") == "headless" and record.get("state") == "died")
             # Saved before the item is freed, so a restart in between cannot relaunch it.
             if current.get("approved"):
                 self.state["tried"][f"{slug}/{name}"] = attempt_of(current)
                 self.save()
             current["holder"] = ""
             store.write(slug, name, current, history)
-            if died:
-                sessions.save({**record, "state": "left"})
         role = current.get("next", "")
         retry = f" Retry: pantheon dispatch {slug}/{name}" if current.get("approved") else ""
         if died:

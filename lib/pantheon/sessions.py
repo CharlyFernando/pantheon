@@ -6,6 +6,10 @@ it recorded a pid, that process still runs. Every command that names a
 session refreshes its heartbeat, and so does `wait` or `inbox` while it
 blocks, so only a session that stopped working loses its items.
 
+A launched (headless) session closes by itself once its process is gone:
+`finished` when the turn moved on, so it posted, `died` when it did not. A
+session that left, finished or died takes no more commands.
+
 An item's `holder` is the session working on it. The hold lasts while the
 holder is alive; a dead holder's items are free to claim again.
 """
@@ -18,6 +22,7 @@ import secrets
 from . import store
 
 MODES = ("interactive", "headless")
+CLOSED = ("left", "finished", "died")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -153,9 +158,9 @@ def alive(record, now=None):
 
 
 def status(record, now=None):
-    """`alive`, `stale` (stopped beating) or `left`."""
-    if record.get("state") == "left":
-        return "left"
+    """`alive`, `stale` (stopped beating), or how it ended: `left`, `finished`, `died`."""
+    if record.get("state") in CLOSED:
+        return record["state"]
     return "alive" if alive(record, now) else "stale"
 
 
@@ -171,8 +176,8 @@ def require(session_id):
     record = load(session_id)
     if record is None:
         raise ValueError(f"no session {session_id}")
-    if record.get("state") == "left":
-        raise ValueError(f"session {session_id} has left; join again")
+    if record.get("state") in CLOSED:
+        raise ValueError(f"session {session_id} has {record['state']}; join again")
     return touch(record)
 
 
@@ -211,3 +216,62 @@ def every():
             if record:
                 found.append(record)
     return sorted(found, key=lambda r: r.get("started", ""))
+
+
+def harness_id(log_path):
+    """The conversation id a `--json` first turn printed in the log, or ""."""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as source:
+            for line in source:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "thread.started" and event.get("thread_id"):
+                    return str(event["thread_id"])
+    except (OSError, TypeError):
+        pass
+    return ""
+
+
+def posted_since_launch(record):
+    """Whether the item's turn moved past the one the session was launched for."""
+    try:
+        header, _ = store.read(record["repo"], record["item"])
+        return int(header.get("turn", 0)) > int(record["launched_turn"])
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def close(record, state):
+    """Close the session as `state` and delete the permissions generated for it."""
+    from . import permissions
+
+    permissions.remove_settings(record["id"])
+    record = {**record, "state": state, "ended": stamp()}
+    save(record)
+    return record
+
+
+def settle(record):
+    """Close a launched session whose process is gone; return the record, closed or not."""
+    if (
+        not record
+        or record.get("mode") != "headless"
+        or record.get("state") != "active"
+        or not record.get("pid")
+        or running(record)
+    ):
+        return record
+    changes = {}
+    if not record.get("harness_session"):
+        changes["harness_session"] = harness_id(record.get("log"))
+    return close({**record, **changes}, "finished" if posted_since_launch(record) else "died")
+
+
+def settle_all():
+    """Settle every launched session."""
+    for record in every():
+        settle(record)

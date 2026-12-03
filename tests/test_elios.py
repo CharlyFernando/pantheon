@@ -127,7 +127,7 @@ headless = false
         self.wait_children()
         watcher.tick()
         self.assertEqual(self.header()["holder"], "")
-        self.assertEqual(sessions.load(holder)["state"], "left")
+        self.assertEqual(sessions.load(holder)["state"], "died")
         self.assertEqual(len(self.told()), 1)
         self.assertIn("coder died", self.told()[0])
         self.assertIn(f"{holder}.log", self.told()[0])

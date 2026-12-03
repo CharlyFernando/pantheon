@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import agents, authorship, board, dispatch, elios, plans, sessions, store
+from . import agents, authorship, board, dispatch, elios, permissions, plans, sessions, store
 
 ROLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "roles")
 COMMON_RULES = os.path.join(os.path.dirname(ROLES_DIR), "rules", "autoria.md")
@@ -548,6 +548,22 @@ def take(slug, item, role, record):
         raise Failure(e) from e
 
 
+def live_session(agent, role, slug, item, model):
+    """The live session of the same agent, role and item, which a new join continues."""
+    sessions.settle_all()
+    for record in reversed(sessions.every()):
+        if (
+            record.get("agent") == agent
+            and record.get("role") == role
+            and record.get("repo") == slug
+            and record.get("item") == item
+            and record.get("model", "") == (model or "")
+            and sessions.alive(record)
+        ):
+            return record
+    return None
+
+
 def cmd_join(args):
     if args.item:
         slug, item = resolve(args.item, args.repo)
@@ -555,19 +571,23 @@ def cmd_join(args):
     else:
         slug, _ = store.current_repo(args.repo)
         item = None
-    try:
-        record = sessions.create(
-            args.agent,
-            args.role,
-            repo=slug,
-            item=item,
-            model=args.model,
-            mode=args.mode,
-            harness_session=args.harness_session,
-            pid=args.pid,
-        )
-    except ValueError as e:
-        raise Failure(e) from e
+    record = live_session(args.agent, args.role, slug, item, args.model) if item else None
+    if record:
+        record = sessions.touch(record)
+    else:
+        try:
+            record = sessions.create(
+                args.agent,
+                args.role,
+                repo=slug,
+                item=item,
+                model=args.model,
+                mode=args.mode,
+                harness_session=args.harness_session,
+                pid=args.pid,
+            )
+        except ValueError as e:
+            raise Failure(e) from e
     state = "no item yet: wait with inbox"
     if item:
         try:
@@ -576,7 +596,7 @@ def cmd_join(args):
         except Failure as e:
             state = f"waiting on {slug}/{item}: {e}"
     print(f"session {record['id']} · {board.signature(args.role, args.agent)} · {state}")
-    print(f"export PANTHEON_SESSION={record['id']}")
+    print(f"pass --session {record['id']} to every command")
     contract = role_contract(args.role)
     if contract:
         print()
@@ -632,6 +652,7 @@ def cmd_leave(args):
     if record is None:
         raise Failure(f"no session {args.session}")
     sessions.save({**record, "state": "left", "heartbeat": sessions.stamp()})
+    permissions.remove_settings(record["id"])
     released = release_all(record["id"])
     print(f"{record['id']} left" + (f"; released {', '.join(released)}" if released else ""))
     return 0
@@ -639,9 +660,10 @@ def cmd_leave(args):
 
 def cmd_sessions(args):
     rows = []
+    sessions.settle_all()
     for record in sessions.every():
         state = sessions.status(record)
-        if state == "left" and not args.all:
+        if state in ("left", "finished") and not args.all:
             continue
         where = f"{record['repo']}/{record['item']}" if record.get("item") else record.get("repo", "")
         rows.append(

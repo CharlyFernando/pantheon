@@ -230,6 +230,22 @@ pantheon revoke TASK-42        # retira la aprobación
 - Los agentes con interfaz propia (como un IDE) no se lanzan: Pantheon
   indica el comando `join` para unirse manualmente.
 
+### Permisos por rol
+
+`dispatch` genera los permisos de cada lanzamiento desde `lib/pantheon/permissions.py`,
+sea cual sea el agente que juegue el rol: todos pueden correr los comandos de
+Pantheon de su rol, git de lectura y leer; el coder además edita, `git add` y
+`git commit`; nadie hace push, usa `gh` o `glab` ni lee `.env`. Para Claude se
+escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
+cerrar la sesión. Para Codex el coder corre en `danger-full-access` (con
+`workspace-write` no podría escribir `.git`) y los demás roles en
+`workspace-write` con el directorio de los boards. Los permisos protegen
+contra errores, no contra un agente malicioso: todos usan el mismo usuario.
+
+Cada agente corre en su propio grupo de procesos con stdin cerrado. Al salir
+el proceso la sesión queda `finished` (posteó) o `died`. Un reintento del
+mismo turno se avisa en el prompt, distinto de una ronda nueva.
+
 ## Elios
 
 Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
@@ -325,14 +341,25 @@ path = "~/code/{repo}-worktrees/{item}"
 planner = "claude"
 coder = "claude"
 
-# Cómo se lanza y se retoma un agente. Marcadores: {prompt} {session} {model} {skill}.
-# Las llaves literales van dobles. --settings desactiva la atribución de Claude Code.
+# Cómo se lanza y se retoma un agente. Marcadores: {prompt} {session} {model}
+# {skill} {settings} {sandbox} {board} {writable}. Sin `resume`, se deriva de
+# `launch` (en Codex, --sandbox y --add-dir pasan a `-c`); `resume = []` dice
+# que no se puede retomar. {settings} lleva también la atribución vacía.
 [agents.claude]
-launch = ["claude", "-p", "--settings", '{{"attribution": {{"commit": "", "pr": "", "sessionUrl": false}}}}', "--session-id", "{session}", "--model", "{model}", "{prompt}"]
-resume = ["claude", "-p", "--settings", '{{"attribution": {{"commit": "", "pr": "", "sessionUrl": false}}}}', "--resume", "{session}", "--model", "{model}", "{prompt}"]
+launch = ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "{prompt}"]
 
 [agents.codex]
 enabled = false
+# CODEX_HOME propio de este agente.
+# codex_home = "~/.codex-coder"
+
+# Ruta estable de Pantheon que reciben los agentes lanzados.
+[pantheon]
+# command = "python3 -I ~/.agents/skills/pantheon/pantheon.py"
+
+# Comandos de checks que cada rol puede correr en un repo (reglas de Claude Code).
+[permissions.alpha]
+allow = ["Bash(make test *)"]
 
 [elios]
 interval_seconds = 5

@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 from pantheon import store
 
+os.environ.pop("PANTHEON_SESSION", None)
+
 SCRIPT = os.path.join(ROOT, "pantheon.py")
 
 
@@ -134,4 +136,4 @@ class Env(unittest.TestCase):
         extra = (item,) if item else ()
         extra += ("--model", model or f"{agent}-model")
         out = self.ok(cwd, "join", *extra, "--role", role, "--agent", agent)
-        return next(line.split("=", 1)[1] for line in out.splitlines() if line.startswith("export PANTHEON_SESSION="))
+        return out.split()[1]
