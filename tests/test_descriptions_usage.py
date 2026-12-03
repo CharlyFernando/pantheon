@@ -87,11 +87,32 @@ class Descriptions(Env):
         for role in permissions.PANTHEON_COMMANDS:
             rules = permissions.profile(role, "alpha")
             allowed = [rule[5:-1] for rule in rules["allow"] if rule.startswith("Bash(")]
+            denied = [rule[5:-1] for rule in rules["deny"] if rule.startswith("Bash(")]
             for command in ("git -C /tmp/repo show --stat HEAD", "git -C /tmp/repo diff",
                             "git -C /tmp/repo status --short", "git -C /tmp/repo branch --show-current"):
                 self.assertTrue(any(fnmatch.fnmatchcase(command, pattern) for pattern in allowed), (role, command))
+                self.assertFalse(any(fnmatch.fnmatchcase(command, pattern) for pattern in denied), (role, command))
             for command in ("git -C /tmp/repo push", "git -C /tmp/repo add file.py", "git -C /tmp/repo commit -m fix"):
                 self.assertFalse(any(fnmatch.fnmatchcase(command, pattern) for pattern in allowed), (role, command))
+
+    def test_git_C_mutations_with_read_words_are_denied(self):
+        commands = (
+            'git -C /tmp/repo commit -m "fix show output"',
+            "git -C /tmp/repo push origin show",
+            "git -C /tmp/repo add status",
+            "git -C /tmp/repo add -A show",
+            "git -C /tmp/repo add . diff",
+            "git -C /tmp/repo commit -am 'fix log output'",
+        )
+        for role in permissions.PANTHEON_COMMANDS:
+            rules = permissions.profile(role, "alpha")
+            allowed = [rule[5:-1] for rule in rules["allow"] if rule.startswith("Bash(")]
+            denied = [rule[5:-1] for rule in rules["deny"] if rule.startswith("Bash(")]
+            for command in commands:
+                with self.subTest(role=role, command=command):
+                    permitted = any(fnmatch.fnmatchcase(command, pattern) for pattern in allowed)
+                    blocked = any(fnmatch.fnmatchcase(command, pattern) for pattern in denied)
+                    self.assertFalse(permitted and not blocked)
 
     def test_prompt_uses_brief_and_a_note_outside_worktree(self):
         prompt = dispatch.prompt("alpha", "X", "coder", "s-test", {"worktree": self.alpha}, False)

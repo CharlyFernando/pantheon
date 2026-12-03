@@ -110,6 +110,7 @@ def profile(role, repo=None, pantheon=None):
     deny = []
     for prefix in NEVER:
         deny += bash(prefix)
+    deny += [f"Bash(git -C * {subcommand}*)" for subcommand in ("push", "add", "commit")]
     for pattern in SECRET_FILES:
         deny.append(f"Read({pattern})")
     if role == "coder":
