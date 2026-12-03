@@ -116,7 +116,7 @@ def complete_cast(flow, given):
         cast[role] = (agent, model or spec.get("model", ""))
     aliases = store.load_config().get("models", {}).get("aliases", {})
     for role, (agent, model) in cast.items():
-        if role in board.CHECKERS or model:
+        if role in board.CHECKERS:
             cast[role] = (agent, board.exact_model(model, aliases))
     producer = cast.get(flow[0], ("", ""))[1]
     for role in board.CHECKERS:

@@ -6,7 +6,7 @@ import os
 from unittest import mock
 
 from env import Env, git
-from pantheon import board, cli, plans, sessions, store
+from pantheon import agents, board, cli, plans, sessions, store
 
 
 class Integrity(Env):
@@ -183,14 +183,61 @@ class Integrity(Env):
         self.assertEqual(result.returncode, 1)
         self.assertIn("plan post carries no commit", result.stderr)
 
-    def test_qa_requires_verdict_and_matching_review(self):
+    def test_qa_without_reviewer_requires_verdict_and_can_pass(self):
         coder = self.start("coder,qa")
         self.coder_post(coder)
         qa = self.join(self.alpha, "qa", "X", model="qa-v1")
-        for extra in ((), ("--verdict", "PASSED")):
-            result = self.cli(self.alpha, "post", "X", "--session", qa, "-m", "ok", *extra)
-            self.assertEqual(result.returncode, 1)
-        self.ok(self.alpha, "post", "X", "--session", qa, "--next", "human", "-m", "missing review")
+        result = self.cli(self.alpha, "post", "X", "--session", qa, "-m", "ok")
+        self.assertEqual(result.returncode, 1)
+        self.ok(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", "ok")
+        header, _ = store.read("alpha", "X")
+        self.assertEqual(header["next"], "human")
+        self.assertEqual(header["qa_commit"], self.tip())
+        self.assertEqual(header["qa_verdict"], "PASSED")
+
+    def test_qa_with_reviewer_rejects_missing_or_stale_review(self):
+        coder = self.start()
+        self.coder_post(coder)
+        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "qa", "-m", "skip review")
+        qa = self.join(self.alpha, "qa", "X", model="qa-v1")
+        header, history = store.read("alpha", "X")
+        for review in ({}, {"reviewer_commit": "old", "reviewer_verdict": "APPROVED"}):
+            with self.subTest(review=review):
+                store.write("alpha", "X", {**header, **review}, history)
+                result = self.cli(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", "ok")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("PASSED requires APPROVED review", result.stderr)
+
+    def test_legacy_coder_aliases_allow_checker_discovery_and_claim(self):
+        self.ok(self.alpha, "init", "X")
+        path = store.item_path("alpha", "X")
+        for alias in ("opus", "sonnet", "haiku"):
+            for role in ("reviewer", "qa"):
+                with self.subTest(alias=alias, role=role):
+                    legacy = f"---\nitem: X\nrepo: alpha\nnext: {role}\nturn: 1\ncoder_model: {alias}\n---\n\n# Old item\n"
+                    with open(path, "w", encoding="utf-8") as target:
+                        target.write(legacy)
+                    checker = self.join(self.alpha, role, model="checker-v1")
+                    header, history = store.read("alpha", "X")
+                    self.assertTrue(cli.available(header, role, -1, sessions.load(checker), history))
+                    out = self.ok(self.alpha, "inbox", "--session", checker, "--timeout", ".05", "--interval", ".01")
+                    self.assertIn("alpha/X", out)
+                    with open(path, encoding="utf-8") as source:
+                        self.assertEqual(source.read(), legacy)
+                    self.ok(self.alpha, "claim", "X", "--session", checker)
+
+    def test_coder_aliases_in_history_and_cast_do_not_require_mapping(self):
+        for alias in ("opus", "sonnet", "haiku"):
+            with self.subTest(alias=alias):
+                history = f"## turn 1 · coder → reviewer\n\n- model: {alias}\n\ndone\n"
+                board.check_model({"item": "X"}, history, "reviewer", "checker-v1")
+                cast = agents.complete_cast(
+                    ["coder", "reviewer", "qa"],
+                    {"coder": ("claude", alias), "reviewer": ("claude", "review-v1"), "qa": ("claude", "qa-v1")},
+                )
+                self.assertEqual(cast["coder"][1], alias)
+                with self.assertRaises(ValueError):
+                    agents.complete_cast(["coder", "qa"], {"coder": ("claude", "coder-v1"), "qa": ("claude", alias)})
 
     def test_successful_checks_share_current_sha(self):
         coder = self.start()

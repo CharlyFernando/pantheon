@@ -153,7 +153,7 @@ def check_model(header, history, role, model, aliases=None):
         return
     model = exact_model(model, aliases)
     for producer in coder_models(header, history):
-        if same_model(model, exact_model(producer, aliases)):
+        if same_model(model, producer):
             raise PermissionError(f"the coder of {header.get('item')} ran {producer}; a {role} runs another model")
 
 
@@ -288,7 +288,9 @@ def apply_post(
             header.pop(f"{checker}_verdict", None)
         header.update(verdict="", findings="")
     if verdict == "PASSED" and role == "qa" and header.get("kind", "change") != "plan":
-        if not header.get("commit") or header.get("reviewer_commit") != header["commit"] or header.get("reviewer_verdict") != "APPROVED":
+        if not header.get("commit"):
+            raise ValueError("PASSED requires a current commit")
+        if "reviewer" in flow_of(header) and (header.get("reviewer_commit") != header["commit"] or header.get("reviewer_verdict") != "APPROVED"):
             raise ValueError("PASSED requires APPROVED review on the current commit")
     if commit:
         header["commit"] = commit
