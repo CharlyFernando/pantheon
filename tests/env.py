@@ -16,6 +16,11 @@ os.environ.pop("PANTHEON_SESSION", None)
 SCRIPT = os.path.join(ROOT, "pantheon.py")
 
 
+def description(text):
+    """A complete post fixture for tests concerned with other turn rules."""
+    return f"## Qué hice\n{text}\n## Por qué\nFixture\n## Cómo lo probé\nTests\n## Fallos\nfix same {text}\n## Observaciones\nTests\n"
+
+
 def git(cwd, *args):
     subprocess.run(("git", *args), cwd=cwd, check=True, capture_output=True)
 

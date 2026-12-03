@@ -61,7 +61,14 @@ def main():
         command += ["--verdict", verdict, "-m", f"{role} says {verdict}"]
         if verdict in ("CHANGES_REQUESTED", "FAILED"):
             command += ["--findings", "fix"]
-    sys.exit(subprocess.run(command).returncode)
+    at = command.index("-m") + 1
+    message = command[at]
+    command[at] = f"## Qué hice\n{message}\n## Por qué\nFixture\n## Cómo lo probé\nTests\n## Fallos\nfix: {message}\n## Observaciones\nTests"
+    result = subprocess.run(command).returncode
+    if os.environ.get("FAKE_USAGE"):
+        with open(os.environ["FAKE_USAGE"], encoding="utf-8") as source:
+            print(source.read(), end="", flush=True)
+    sys.exit(result)
 
 
 if __name__ == "__main__":

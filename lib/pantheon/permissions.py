@@ -129,7 +129,10 @@ def write_settings(session_id, role, repo=None):
     """Write the Claude settings of the session; return their path."""
     path = settings_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    notes = os.path.join(store.home(), "notes")
+    os.makedirs(notes, exist_ok=True)
     settings = {"attribution": NO_ATTRIBUTION, "permissions": profile(role, repo)}
+    settings["permissions"]["allow"].append(f"Write({notes}/{session_id}.md)")
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path
 

@@ -301,8 +301,10 @@ def posted_since_launch(record):
 
 def close(record, state):
     """Close the session as `state` and delete the permissions generated for it."""
-    from . import permissions
+    from . import permissions, usage
 
+    if record.get("mode") == "headless" and record.get("pid") and not running(record):
+        record = usage.capture(record)
     permissions.remove_settings(record["id"])
     record = {**record, "state": state, "ended": stamp()}
     save(record)

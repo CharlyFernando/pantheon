@@ -235,6 +235,42 @@ def check_verdict(role, verdict):
         raise ValueError(f"a {role} posts {', '.join(allowed)}, not {verdict}")
 
 
+POST_SECTIONS = {
+    "coder": ("Qué hice", "Por qué", "Cómo lo probé"),
+    "reviewer": ("Fallos", "Observaciones"),
+    "qa": ("Fallos", "Observaciones"),
+}
+
+
+def check_description(role, text, findings=()):
+    """Require the role's headings and the key of every declared finding."""
+    matches = list(re.finditer(r"(?m)^#{1,6} +([^\n]+?) *#* *$", text))
+    headings = [match.group(1) for match in matches]
+    for section in POST_SECTIONS.get(role, ()):
+        if section not in headings:
+            raise ValueError(f"missing section: {section}")
+    if role in CHECKERS:
+        start = next(match.end() for match in matches if match.group(1) == "Fallos")
+        end = next((match.start() for match in matches if match.start() > start and match.group(1) == "Observaciones"), len(text))
+        failures = text[start:end]
+        for key in findings:
+            if key and not re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", failures):
+                raise ValueError(f"Fallos needs finding key: {key}")
+
+
+def brief_history(history):
+    """Keep task notes from the human and the latest turn description of each role."""
+    latest = {}
+    task = []
+    for section in re.split(r"(?m)(?=^## (?:turn \d+ ·|note ·|usage ·))", history):
+        match = re.match(r"## turn \d+ · (\w+)(?:@| )", section)
+        if match:
+            latest[match.group(1)] = section.rstrip()
+        elif not task and section.startswith("## note · human") and "Approved for dispatch." not in section:
+            task.append(section.rstrip())
+    return "\n\n".join(task + list(latest.values())) + "\n"
+
+
 def apply_post(
     header,
     history,

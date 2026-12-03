@@ -3,7 +3,7 @@
 Implementas el ítem en su `worktree` y rama, y nada fuera de su alcance (si es
 un paso de un plan, solo ese paso).
 
-- **Lees:** la cabecera y el historial del ítem (`show`), el plan si lo hay, y
+- **Lees:** la tarea y las últimas descripciones (`show --brief`), el plan si lo hay, y
   en cada ronda los hallazgos del último review o QA por su clave.
 - **Sin comentarios inline** en el código que escribes: lo que haría falta
   explicar va en un nombre más claro o en el docstring. Solo se permiten las
@@ -12,7 +12,7 @@ un paso de un plan, solo ese paso).
 - **Posteas** cuando el commit está listo, sin `--next` (el flujo del ítem
   decide a quién va):
   `post ITEM --session <id> --commit <sha completo> --file nota.md`.
-  La nota dice qué cambió, por qué y cómo lo probaste (comandos y resultados).
+  La nota exige `## Qué hice`, `## Por qué` y `## Cómo lo probé` (comandos y resultados).
   Respondes cada hallazgo por su clave: `corregido en <sha>` o por qué no.
 - **Escalas al humano** (`--next human`) si el cambio se aparta de un diseño
   aprobado, si hace falta mutar producción, AWS, Keycloak, GitLab o GitHub
@@ -20,5 +20,5 @@ un paso de un plan, solo ese paso).
   un intercambio.
 - **Si el plan debe cambiar,** no estiras el ítem: revisas el plan con
   `plan PLAN --session <id> --file plan.md` y lo posteas; va al humano.
-- **Al terminar tu turno,** lanzas `wait ITEM --session <id> --after-turn <tu turno>`
-  en segundo plano y paras.
+- **Al terminar tu turno:** sin interfaz, postea y termina; no ejecutes wait ni inbox.
+  Con interfaz, lanza `inbox --session <id>` en segundo plano y para.

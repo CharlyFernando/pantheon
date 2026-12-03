@@ -16,7 +16,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from env import SCRIPT, Env
+from env import description, SCRIPT, Env
 
 from pantheon import dispatch, elios, sessions, store
 
@@ -238,18 +238,18 @@ headless = false
         self.assertEqual(sessions.every(), [])
         self.assertIn("nothing to launch", self.ok(self.alpha, "elios", "--dry-run"))
         coder = self.join(self.alpha, "coder", "A-1", model="m1")
-        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "human", "-m", "which one?")
+        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "human", "-m", description("which one?"))
         watcher.tick()
         self.assertEqual(self.told(), ["alpha/A-1: your turn\tescalated · turn 1"])
 
     def test_the_first_look_is_silent_and_the_humans_own_posts_too(self):
-        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "coder", "-m", "go")
+        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "coder", "-m", description("go"))
         coder = self.join(self.alpha, "coder", "A-1")
-        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "human", "-m", "?")
+        self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "human", "-m", description("?"))
         watcher = elios.Elios()
         watcher.tick()
         self.assertEqual(self.told(), [])
-        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "human", "-m", "thinking")
+        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "human", "-m", description("thinking"))
         watcher.tick()
         self.assertEqual(self.told(), [])
 
@@ -263,12 +263,12 @@ headless = false
         watcher = elios.Elios()
         watcher.tick()
         self.assertEqual(self.told(), [], "a plan that is not approved has nothing to start")
-        self.ok(self.alpha, "post", "P", "--role", "human", "--verdict", "APPROVED", "-m", "yes")
+        self.ok(self.alpha, "post", "P", "--role", "human", "--verdict", "APPROVED", "-m", description("yes"))
         watcher.tick()
         self.assertEqual(len(self.told()), 1)
         self.assertIn("Step 1 can start", self.told()[0])
         self.ok(self.alpha, "init", "S-1", "--plan", "P", "--step", "1")
-        self.ok(self.alpha, "post", "S-1", "--role", "human", "--next", "human", "--verdict", "PASSED", "-m", "done")
+        self.ok(self.alpha, "post", "S-1", "--role", "human", "--next", "human", "--verdict", "PASSED", "-m", description("done"))
         watcher.tick()
         watcher.tick()
         self.assertEqual(len(self.told()), 2)

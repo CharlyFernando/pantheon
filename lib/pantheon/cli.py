@@ -386,6 +386,7 @@ def cmd_post(args):
     if not text.strip():
         raise Failure("a post needs -m TEXT or --file PATH")
     role, record = identity(args)
+    board.check_description(role, text, board.findings_of(args.findings or ""))
     if args.commit and role != "human":
         refuse_attribution(slug, item, args.commit)
     with store.locked(slug):
@@ -749,7 +750,13 @@ def cmd_list(args):
 def cmd_show(args):
     slug, item = resolve(args.item, args.repo)
     header, history = read_existing(slug, item)
-    print(store.render(header, history), end="")
+    print(store.render(header, board.brief_history(history) if args.brief else history), end="")
+    if args.brief and header.get("commit"):
+        result = subprocess.run(
+            ("git", "show", "--stat", "--oneline", header["commit"], "--"),
+            cwd=header.get("worktree") or store.main_checkout(slug), capture_output=True, text=True,
+        )
+        print(result.stdout if result.returncode == 0 else result.stderr, end="")
     context = plan_context(slug, header)
     if context:
         print()
@@ -851,6 +858,7 @@ def parser():
 
     show = commands.add_parser("show", parents=[common], help="print an item with its history")
     show.add_argument("item")
+    show.add_argument("--brief", action="store_true")
     show.set_defaults(run=cmd_show)
 
     inbox = commands.add_parser("inbox", parents=[common, actor], help="block until any item is yours")

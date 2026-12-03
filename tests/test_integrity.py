@@ -5,7 +5,7 @@ import io
 import os
 from unittest import mock
 
-from env import Env, git
+from env import Env, description, git
 from pantheon import agents, board, cli, plans, sessions, store
 
 
@@ -18,17 +18,17 @@ class Integrity(Env):
         return self.join(self.alpha, "coder", "X", model="coder-v1")
 
     def coder_post(self, coder, *extra):
-        return self.ok(self.alpha, "post", "X", "--session", coder, "--commit", self.tip(), "-m", "done", *extra)
+        return self.ok(self.alpha, "post", "X", "--session", coder, "--commit", self.tip(), "-m", description("done"), *extra)
 
     def test_p01_coder_commit_is_required_real_and_branch_tip(self):
         coder = self.start()
         for extra in ((), ("--commit", "not-a-commit")):
             with self.subTest(extra=extra):
-                result = self.cli(self.alpha, "post", "X", "--session", coder, "-m", "done", *extra)
+                result = self.cli(self.alpha, "post", "X", "--session", coder, "-m", description("done"), *extra)
                 self.assertEqual(result.returncode, 1, result.stdout)
         old = self.tip()
         git(self.alpha, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "next")
-        result = self.cli(self.alpha, "post", "X", "--session", coder, "--commit", old, "-m", "old")
+        result = self.cli(self.alpha, "post", "X", "--session", coder, "--commit", old, "-m", description("old"))
         self.assertEqual(result.returncode, 1)
         self.coder_post(coder)
 
@@ -36,23 +36,23 @@ class Integrity(Env):
         coder = self.start()
         self.coder_post(coder)
         reviewer = self.join(self.alpha, "reviewer", "X", model="review-v1")
-        result = self.cli(self.alpha, "post", "X", "--session", reviewer, "-m", "oops")
+        result = self.cli(self.alpha, "post", "X", "--session", reviewer, "-m", description("oops"))
         self.assertEqual(result.returncode, 1)
-        self.ok(self.alpha, "post", "X", "--session", reviewer, "--next", "human", "-m", "question")
+        self.ok(self.alpha, "post", "X", "--session", reviewer, "--next", "human", "-m", description("question"))
 
     def test_p03_verdicts_bind_sha_and_reject_moved_tip(self):
         coder = self.start()
         self.coder_post(coder)
         reviewer = self.join(self.alpha, "reviewer", "X", model="review-v1")
-        self.ok(self.alpha, "post", "X", "--session", reviewer, "--verdict", "APPROVED", "-m", "ok")
+        self.ok(self.alpha, "post", "X", "--session", reviewer, "--verdict", "APPROVED", "-m", description("ok"))
         header, history = store.read("alpha", "X")
         self.assertEqual(header.get("reviewer_commit"), self.tip())
         self.assertIn(f"- commit: {self.tip()}", board.last_post(history))
         git(self.alpha, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "unreviewed")
         qa = self.join(self.alpha, "qa", "X", model="qa-v1")
-        result = self.cli(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", "ok")
+        result = self.cli(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", description("ok"))
         self.assertEqual(result.returncode, 1)
-        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "coder", "-m", "new tip")
+        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "coder", "-m", description("new tip"))
         self.coder_post(coder)
         header, _ = store.read("alpha", "X")
         self.assertFalse(header.get("reviewer_commit"))
@@ -61,7 +61,7 @@ class Integrity(Env):
     def test_p04_all_coder_and_helper_models_are_excluded(self):
         coder = self.start()
         self.coder_post(coder)
-        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "coder", "-m", "again")
+        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "coder", "-m", description("again"))
         second = self.join(self.alpha, "coder", "X", agent="gentle", model="coder-v2")
         self.coder_post(second, "--helper", "gentle:helper-v1")
         for model in ("coder-v1", "coder-v2", "helper-v1", "opus"):
@@ -74,7 +74,7 @@ class Integrity(Env):
             target.write('\n[models.aliases]\nopus = "claude-opus-exact"\n')
         allowed = self.join(self.alpha, "reviewer", model="opus")
         self.ok(self.alpha, "claim", "X", "--session", allowed)
-        self.ok(self.alpha, "post", "X", "--session", allowed, "--verdict", "APPROVED", "-m", "ok")
+        self.ok(self.alpha, "post", "X", "--session", allowed, "--verdict", "APPROVED", "-m", description("ok"))
         _, history = store.read("alpha", "X")
         self.assertIn("- helper: gentle:helper-v1", history)
 
@@ -119,8 +119,8 @@ class Integrity(Env):
         qa = self.join(self.alpha, "qa", model="qa-v1")
         for _ in range(2):
             self.coder_post(coder)
-            self.ok(self.alpha, "post", "X", "--session", reviewer, "--verdict", "APPROVED", "-m", "ok")
-            self.ok(self.alpha, "post", "X", "--session", qa, "--verdict", "FAILED", "--findings", "same", "-m", "broken")
+            self.ok(self.alpha, "post", "X", "--session", reviewer, "--verdict", "APPROVED", "-m", description("ok"))
+            self.ok(self.alpha, "post", "X", "--session", qa, "--verdict", "FAILED", "--findings", "same", "-m", description("broken"))
         header, _ = store.read("alpha", "X")
         self.assertEqual(header["next"], "human")
         self.assertIn("repeats", header["reason"])
@@ -179,7 +179,7 @@ class Integrity(Env):
     def test_plan_posts_reject_code_commits(self):
         self.ok(self.alpha, "init", "P", "--kind", "plan")
         planner = self.join(self.alpha, "planner", "P", model="planner-v1")
-        result = self.cli(self.alpha, "post", "P", "--session", planner, "--commit", self.tip(), "-m", "plan")
+        result = self.cli(self.alpha, "post", "P", "--session", planner, "--commit", self.tip(), "-m", description("plan"))
         self.assertEqual(result.returncode, 1)
         self.assertIn("plan post carries no commit", result.stderr)
 
@@ -187,9 +187,9 @@ class Integrity(Env):
         coder = self.start("coder,qa")
         self.coder_post(coder)
         qa = self.join(self.alpha, "qa", "X", model="qa-v1")
-        result = self.cli(self.alpha, "post", "X", "--session", qa, "-m", "ok")
+        result = self.cli(self.alpha, "post", "X", "--session", qa, "-m", description("ok"))
         self.assertEqual(result.returncode, 1)
-        self.ok(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", "ok")
+        self.ok(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", description("ok"))
         header, _ = store.read("alpha", "X")
         self.assertEqual(header["next"], "human")
         self.assertEqual(header["qa_commit"], self.tip())
@@ -198,13 +198,13 @@ class Integrity(Env):
     def test_qa_with_reviewer_rejects_missing_or_stale_review(self):
         coder = self.start()
         self.coder_post(coder)
-        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "qa", "-m", "skip review")
+        self.ok(self.alpha, "post", "X", "--role", "human", "--next", "qa", "-m", description("skip review"))
         qa = self.join(self.alpha, "qa", "X", model="qa-v1")
         header, history = store.read("alpha", "X")
         for review in ({}, {"reviewer_commit": "old", "reviewer_verdict": "APPROVED"}):
             with self.subTest(review=review):
                 store.write("alpha", "X", {**header, **review}, history)
-                result = self.cli(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", "ok")
+                result = self.cli(self.alpha, "post", "X", "--session", qa, "--verdict", "PASSED", "-m", description("ok"))
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("PASSED requires APPROVED review", result.stderr)
 
@@ -244,7 +244,7 @@ class Integrity(Env):
         self.coder_post(coder)
         for role, verdict, model in (("reviewer", "APPROVED", "review-v1"), ("qa", "PASSED", "qa-v1")):
             checker = self.join(self.alpha, role, "X", model=model)
-            self.ok(self.alpha, "post", "X", "--session", checker, "--commit", self.tip(), "--verdict", verdict, "-m", "ok")
+            self.ok(self.alpha, "post", "X", "--session", checker, "--commit", self.tip(), "--verdict", verdict, "-m", description("ok"))
         header, history = store.read("alpha", "X")
         self.assertEqual(header["reviewer_commit"], self.tip())
         self.assertEqual(header["qa_commit"], self.tip())
@@ -270,7 +270,7 @@ class Integrity(Env):
         self.assertNotIn("author_models", header)
         self.assertIn("- helper: opencode:helper-two", history)
         reviewer = self.join(self.alpha, "reviewer", "X", model="review-v1")
-        result = self.cli(self.alpha, "post", "X", "--session", reviewer, "--verdict", "APPROVED", "--helper", "gentle:other", "-m", "ok")
+        result = self.cli(self.alpha, "post", "X", "--session", reviewer, "--verdict", "APPROVED", "--helper", "gentle:other", "-m", description("ok"))
         self.assertEqual(result.returncode, 1)
 
     def test_plan_write_failure_leaves_unapproved_draft(self):

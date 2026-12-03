@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from env import ROOT, Env
+from env import description, ROOT, Env
 
 from pantheon import plans, store
 
@@ -84,17 +84,17 @@ class StepCli(Env):
             target.write(text)
         planner = self.join(self.alpha, "planner", "P")
         self.ok(self.alpha, "plan", "P", "--session", planner, "--file", path)
-        self.ok(self.alpha, "post", "P", "--role", "human", "--next", "human", "--verdict", "APPROVED", "-m", "go")
+        self.ok(self.alpha, "post", "P", "--role", "human", "--next", "human", "--verdict", "APPROVED", "-m", description("go"))
         return path
 
     def finish(self, item):
         """Run an item's whole default flow to PASSED."""
         coder = self.join(self.alpha, "coder", item, model="m-coder")
-        self.ok(self.alpha, "post", item, "--session", coder, "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", "done")
+        self.ok(self.alpha, "post", item, "--session", coder, "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", description("done"))
         reviewer = self.join(self.alpha, "reviewer", item, agent="gentle", model="m-review")
-        self.ok(self.alpha, "post", item, "--session", reviewer, "--verdict", "APPROVED", "-m", "ok")
+        self.ok(self.alpha, "post", item, "--session", reviewer, "--verdict", "APPROVED", "-m", description("ok"))
         qa = self.join(self.alpha, "qa", item, agent="opencode", model="m-qa")
-        self.ok(self.alpha, "post", item, "--session", qa, "--verdict", "PASSED", "-m", "works")
+        self.ok(self.alpha, "post", item, "--session", qa, "--verdict", "PASSED", "-m", description("works"))
 
     def test_writing_the_plan_stores_its_steps_and_refuses_bad_ones(self):
         path = self.approved_plan()

@@ -20,5 +20,8 @@ deja tomar el ítem si es el mismo.
 - **Hallazgos de otro paso:** no bloquean; van en el texto como
   `deferred:<paso>`. Si el commit hace trabajo de otro paso, la clave es
   `scope`.
-- **Al terminar tu turno,** lanzas `inbox --session <id>` en segundo plano y
-  paras.
+- **Al terminar tu turno:** sin interfaz, postea y termina; no ejecutes wait ni inbox.
+  Con interfaz, lanza `inbox --session <id>` en segundo plano y para.
+
+El post exige `## Fallos` (cada hallazgo con su clave; «ninguno» si no hay)
+y `## Observaciones`.

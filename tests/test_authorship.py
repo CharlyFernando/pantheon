@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from env import Env, git
+from env import Env, description, git
 
 from pantheon import agents, authorship, board, dispatch, permissions
 
@@ -74,7 +74,7 @@ class Signatures(unittest.TestCase):
                 self.assertEqual(authorship.find(line), [])
 
 
-class Launch(unittest.TestCase):
+class Launch(Env):
     def test_claude_and_codex_start_with_attribution_off(self):
         for mode in ("launch", "resume"):
             command = agents.argv(agents.definition("claude")[mode], "go", "u1", "m1", settings="/s.json")
@@ -106,7 +106,7 @@ class Posting(Env):
 
     def post(self, sha, cwd=None):
         coder = self.join(self.alpha, "coder")
-        return self.cli(cwd or self.alpha, "post", "alpha/A-1", "--session", coder, "--commit", sha, "-m", "done")
+        return self.cli(cwd or self.alpha, "post", "alpha/A-1", "--session", coder, "--commit", sha, "-m", description("done"))
 
     def test_a_signed_commit_is_refused_and_the_turn_stays(self):
         sha = self.commit("Fix", TRAILER)
@@ -133,7 +133,7 @@ class Posting(Env):
     def test_a_human_coauthor_is_accepted_and_the_human_may_post_anything(self):
         self.assertEqual(self.post(self.commit("Fix", "Co-Authored-By: Luis <luis@example.org>")).returncode, 0)
         sha = self.commit("Fix", TRAILER)
-        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "coder", "--commit", sha, "-m", "ok")
+        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "coder", "--commit", sha, "-m", description("ok"))
 
     def test_the_command_checks_descriptions_and_commits(self):
         path = os.path.join(self.outside, "pr.md")

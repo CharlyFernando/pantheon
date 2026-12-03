@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from pantheon import board, store
 
-from env import SCRIPT, Env, git, make_repo
+from env import description, SCRIPT, Env, git, make_repo
 
 
 class Rules(unittest.TestCase):
@@ -131,7 +131,7 @@ class Cli(Env):
         ambiguous = self.cli(self.outside, "show", "SAME")
         self.assertEqual(ambiguous.returncode, 1)
         self.assertIn("repo: beta",self.ok(self.outside, "show", "beta/SAME"))
-        self.ok(self.outside, "post", "alpha/SAME", "--session", self.join(self.outside, "coder"), "--next", "reviewer", "-m", "x", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
+        self.ok(self.outside, "post", "alpha/SAME", "--session", self.join(self.outside, "coder"), "--next", "reviewer", "-m", description("x"), "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         self.assertEqual(store.read("alpha", "SAME")[0]["next"], "reviewer")
         self.assertEqual(store.read("beta", "SAME")[0]["next"], "coder")
 
@@ -153,7 +153,7 @@ class Cli(Env):
         errors = []
 
         def human(index):
-            result = self.cli(self.alpha, "post", "A-1", "--role", "human", "--next", "human", "-m", f"post {index}")
+            result = self.cli(self.alpha, "post", "A-1", "--role", "human", "--next", "human", "-m", description(f"post {index}"))
             if result.returncode:
                 errors.append(result.stderr)
 
@@ -175,7 +175,7 @@ class Cli(Env):
         )
         time.sleep(0.4)
         self.assertIsNone(waiter.poll())
-        self.ok(self.alpha, "post", "A-1", "--session", self.join(self.alpha, "coder"), "--next", "reviewer", "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", "please")
+        self.ok(self.alpha, "post", "A-1", "--session", self.join(self.alpha, "coder"), "--next", "reviewer", "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", description("please"))
         out, err = waiter.communicate(timeout=10)
         self.assertEqual(waiter.returncode, 0, err)
         self.assertIn("please", out)
@@ -185,7 +185,7 @@ class Cli(Env):
         timeout = self.cli(self.outside, "inbox", "--role", "reviewer", "--timeout", "0.3", "--interval", "0.1")
         self.assertEqual(timeout.returncode, 2)
         self.ok(self.beta, "init", "B-1")
-        self.ok(self.beta, "post", "B-1", "--session", self.join(self.beta, "coder"), "--next", "reviewer", "-m", "look", "--commit", store.git(self.beta, "rev-parse", "HEAD"))
+        self.ok(self.beta, "post", "B-1", "--session", self.join(self.beta, "coder"), "--next", "reviewer", "-m", description("look"), "--commit", store.git(self.beta, "rev-parse", "HEAD"))
         out = self.ok(self.outside, "inbox", "--role", "reviewer", "--timeout", "2")
         self.assertIn("===== beta/B-1 =====", out)
         alpha_only = self.cli(self.alpha, "inbox", "--role", "reviewer", "--timeout", "0.3", "--interval", "0.1")
@@ -193,13 +193,13 @@ class Cli(Env):
 
     def test_inbox_handed_to_wakes_on_a_new_hand_off(self):
         self.ok(self.alpha, "init", "A-1")
-        self.ok(self.alpha, "post", "A-1", "--session", self.join(self.alpha, "coder"), "--next", "reviewer", "-m", "c", "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
+        self.ok(self.alpha, "post", "A-1", "--session", self.join(self.alpha, "coder"), "--next", "reviewer", "-m", description("c"), "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         waiter = subprocess.Popen(
             (sys.executable, "-I", SCRIPT, "inbox", "--role", "coder", "--handed-to", "human", "--interval", "0.1"),
             cwd=self.alpha, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         time.sleep(0.4)
-        self.ok(self.alpha, "post", "A-1", "--session", self.join(self.alpha, "reviewer", agent="gentle"), "--next", "human", "--verdict", "APPROVED", "-m", "ok")
+        self.ok(self.alpha, "post", "A-1", "--session", self.join(self.alpha, "reviewer", agent="gentle"), "--next", "human", "--verdict", "APPROVED", "-m", description("ok"))
         out, err = waiter.communicate(timeout=10)
         self.assertEqual(waiter.returncode, 0, err)
         self.assertIn("verdict: APPROVED", out)
@@ -213,7 +213,7 @@ class Cli(Env):
             target.write("## Goal\nG\n## Steps\n1. one\n2. two\n")
         self.ok(self.alpha, "plan", "P", "--session", self.join(self.alpha, "planner"), "--file", plan_file)
         self.assertEqual(self.cli(self.alpha, "init", "S-1", "--plan", "P", "--step", "1").returncode, 1)
-        self.ok(self.alpha, "post", "P", "--role", "human", "--next", "human", "--verdict", "APPROVED", "-m", "go")
+        self.ok(self.alpha, "post", "P", "--role", "human", "--next", "human", "--verdict", "APPROVED", "-m", description("go"))
         self.assertEqual(self.cli(self.alpha, "init", "S-0", "--plan", "P", "--step", "0").returncode, 1)
         self.ok(self.alpha, "init", "S-1", "--plan", "P", "--step", "1")
         shown = self.ok(self.alpha, "show", "S-1")

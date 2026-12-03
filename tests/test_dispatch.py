@@ -219,6 +219,26 @@ class RolePermissions(DispatchEnv):
             self.ok(self.alpha, "dispatch", "A-1")
             self.settle(turn=turn)
 
+    def test_process_exit_records_usage_for_each_dispatched_role(self):
+        self.env["FAKE_USAGE"] = os.path.join(os.path.dirname(__file__), "fixtures", "usage", "codex-first.jsonl")
+        self.approve()
+        self.drive()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            sessions.settle_all()
+            records = sessions.every()
+            if all(record["state"] == "finished" for record in records):
+                break
+            time.sleep(0.05)
+        expected = json.loads(open(self.env["FAKE_USAGE"], encoding="utf-8").read())["usage"]
+        for record in records:
+            self.assertEqual(record["attempt"], 1)
+            self.assertEqual(len(record["usage"]), 1)
+            self.assertEqual(record["usage"][0]["tokens"]["input"], expected["input_tokens"])
+        header, history = store.read("alpha", "A-1")
+        self.assertEqual(header["turn"], "3")
+        self.assertEqual(history.count("## usage ·"), 3)
+
     def test_each_role_receives_the_settings_of_its_profile(self):
         with open(self.config, "a", encoding="utf-8") as target:
             target.write('[permissions.alpha]\nallow = ["Bash(make test *)"]\n')

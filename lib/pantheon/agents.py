@@ -46,7 +46,7 @@ SANDBOX_OVERRIDE = 'sandbox_mode="{sandbox}"'
 
 BUILTIN = {
     "claude": {
-        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "{prompt}"],
+        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "json", "{prompt}"],
     },
     "gentle": {
         "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
@@ -79,6 +79,17 @@ def definitions():
     for name in dict.fromkeys(list(BUILTIN) + list(configured)):
         spec = {**{"enabled": True, "headless": True, "model": "", "launch": [], "resume": None}, **BUILTIN.get(name, {})}
         spec.update(configured.get(name, {}))
+        for mode in ("launch", "resume"):
+            template = spec.get(mode)
+            if isinstance(template, list) and all(isinstance(part, str) for part in template) and any(os.path.basename(part) == "claude" for part in template):
+                template = list(template)
+                if "--output-format" in template:
+                    at = template.index("--output-format")
+                    template[at + 1:at + 2] = ["json"]
+                else:
+                    at = template.index("{prompt}") if "{prompt}" in template else len(template)
+                    template[at:at] = ["--output-format", "json"]
+                spec[mode] = template
         if spec["resume"] is None:
             spec["resume"] = derive_resume(spec["launch"])
         merged[name] = spec

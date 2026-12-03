@@ -16,5 +16,8 @@ reviewer). Corres un modelo distinto al del coder.
   - `--verdict NEEDS_DECISION` si el criterio es ambiguo; va al humano.
 - **No mutas** producción, AWS, Keycloak, GitLab ni GitHub: si la verificación
   lo necesita, escalas al humano con el `! <comando>`.
-- **Al terminar tu turno,** lanzas `inbox --session <id>` en segundo plano y
-  paras.
+- **Al terminar tu turno:** sin interfaz, postea y termina; no ejecutes wait ni inbox.
+  Con interfaz, lanza `inbox --session <id>` en segundo plano y para.
+
+El post exige `## Fallos` (cada hallazgo con su clave; «ninguno» si no hay)
+y `## Observaciones`.

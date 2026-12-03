@@ -61,15 +61,17 @@ def logs_dir():
 
 def prompt(slug, item, role, session_id, header, resumed, retry=False):
     command = permissions.command()
+    note_path = os.path.join(store.home(), "notes", f"{session_id}.md")
     lines = [
         f"Eres el {role} del ítem {slug}/{item} en Pantheon, lanzado sin interfaz.",
         f"Tu sesión es {session_id}: ya está en PANTHEON_SESSION y ya tienes el ítem tomado. No hagas join.",
         f"Pantheon se usa como: {command} <comando>.",
         "",
         f"1. Lee tu contrato: {command} role {role}",
-        f"2. Lee el ítem completo: {command} show {slug}/{item}",
+        f"2. Lee la tarea y las últimas descripciones: {command} show {slug}/{item} --brief",
         f"3. Haz tu turno según el contrato, en el worktree {header.get('worktree') or store.main_checkout(slug) or ''}.",
         f"4. Publica el resultado con {command} post {slug}/{item} --session {session_id} … (el flujo decide a quién va).",
+        f"Escribe la nota completa de tu post con Write fuera del worktree, en {note_path}, y usa --file {note_path}.",
         "5. Termina después del post. No ejecutes wait ni inbox: Pantheon te relanzará cuando vuelva a ser tu turno.",
         "",
         "No te atribuyas el trabajo: ni Co-Authored-By de un agente, ni \"Generated with\", ni enlaces de sesión en commits, "
@@ -233,10 +235,13 @@ def run(slug, item, dry_run=False):
 def start(slug, item, role, agent, model, spec, header, record, template, worktree, harness, resumes, retry):
     """Start the process of an already held turn."""
     try:
+        os.makedirs(os.path.join(store.home(), "notes"), exist_ok=True)
         values = permissions.launch_values(role, record["id"], slug, template)
         text = prompt(slug, item, role, record["id"], header, resumes, retry)
         command = agents.argv(template, text, harness, model, **values)
         log_path = os.path.join(logs_dir(), f"{record['id']}.log")
+        attempt = len(record.get("usage", [])) + 1
+        offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(f"\n===== {sessions.stamp()} {board.signature(role, agent, record['id'])} on {slug}/{item}\n")
             log.write(f"$ {agents.describe(command)}\n")
@@ -259,20 +264,27 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             pid=process.pid,
             pid_start=sessions.process_stat(process.pid)[1],
             log=log_path,
+            log_offset=offset,
+            attempt=attempt,
             launched_turn=header.get("turn", "0"),
             harness_session=harness,
         )
     except BaseException as e:
         if not sessions.stop_group(process.pid, process=process):
-            remember_stuck(record, process, log_path, header)
+            remember_stuck(record, process, log_path, header, offset, attempt)
             raise Stuck(f"could not stop the process group {process.pid} of {agent} after {e}; {slug}/{item} stays held") from e
         process.wait()
+        sessions.close(
+            {**(sessions.load(record["id"]) or record), "pid": process.pid, "log": log_path,
+             "log_offset": offset, "attempt": attempt, "launched_turn": header.get("turn", "0")},
+            "died",
+        )
         raise
     verb = "resumed" if resumes else "launched"
     return f"{verb} {board.signature(role, agent, record['id'])} on {slug}/{item} (pid {process.pid}, log {log_path})"
 
 
-def remember_stuck(record, process, log_path, header):
+def remember_stuck(record, process, log_path, header, offset, attempt):
     """Save the identity of a process that could not be stopped, so nothing launches over it."""
     try:
         sessions.save(
@@ -282,6 +294,8 @@ def remember_stuck(record, process, log_path, header):
                 "pgid": process.pid,
                 "pid_start": sessions.process_stat(process.pid)[1],
                 "log": log_path,
+                "log_offset": offset,
+                "attempt": attempt,
                 "launched_turn": header.get("turn", "0"),
                 "stuck": True,
                 "heartbeat": sessions.stamp(),
