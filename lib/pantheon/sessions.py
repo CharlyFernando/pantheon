@@ -18,6 +18,8 @@ import datetime
 import json
 import os
 import secrets
+import signal
+import time
 
 from . import store
 
@@ -216,6 +218,20 @@ def every():
             if record:
                 found.append(record)
     return sorted(found, key=lambda r: r.get("started", ""))
+
+
+def stop_group(pid, grace=5.0):
+    """End the process group of `pid`: SIGTERM, then SIGKILL after `grace` seconds."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(int(pid), sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not pid_running(pid):
+                return
+            time.sleep(0.05)
 
 
 def harness_id(log_path):

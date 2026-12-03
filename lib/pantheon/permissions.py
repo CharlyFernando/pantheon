@@ -16,7 +16,7 @@ A repo adds the commands of its own checks in the config:
 Claude gets them as a settings file at `<home>/agents/<session>.json`, passed
 with the `{settings}` placeholder and deleted when the session closes. Codex
 gets a sandbox per role: the coder `danger-full-access` (`workspace-write`
-cannot write `.git`), the others `workspace-write` plus the boards.
+cannot write `.git`), the others `workspace-write` plus Pantheon's home.
 """
 
 import json
@@ -144,8 +144,12 @@ def sandbox(role):
 
 
 def board_dir(role):
-    """The directory a sandboxed role must still write to: the boards, empty when the sandbox is open."""
-    return "" if sandbox(role) == "danger-full-access" else store.boards_root()
+    """The directory a sandboxed role must still write to, empty when the sandbox is open.
+
+    It is Pantheon's home: `post` writes the board and its lock, and every
+    command refreshes the session record under `<home>/sessions`.
+    """
+    return "" if sandbox(role) == "danger-full-access" else store.home()
 
 
 def writable_roots(role):

@@ -239,7 +239,7 @@ Pantheon de su rol, git de lectura y leer; el coder además edita, `git add` y
 escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
 cerrar la sesión. Para Codex el coder corre en `danger-full-access` (con
 `workspace-write` no podría escribir `.git`) y los demás roles en
-`workspace-write` con el directorio de los boards. Los permisos protegen
+`workspace-write` con el home de Pantheon (boards y sesiones). Los permisos protegen
 contra errores, no contra un agente malicioso: todos usan el mismo usuario.
 
 Cada agente corre en su propio grupo de procesos con stdin cerrado. Al salir

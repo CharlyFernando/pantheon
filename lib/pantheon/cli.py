@@ -651,6 +651,8 @@ def cmd_leave(args):
     record = sessions.load(args.session)
     if record is None:
         raise Failure(f"no session {args.session}")
+    if record.get("mode") == "headless" and record.get("pid") and sessions.running(record):
+        sessions.stop_group(record["pid"])
     sessions.save({**record, "state": "left", "heartbeat": sessions.stamp()})
     permissions.remove_settings(record["id"])
     released = release_all(record["id"])

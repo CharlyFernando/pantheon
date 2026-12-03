@@ -257,7 +257,7 @@ class RolePermissions(DispatchEnv):
         coder, reviewer, qa = self.extras()
         self.assertEqual((coder["sandbox"], coder["add_dir"]), ("danger-full-access", ""))
         for other in (reviewer, qa):
-            self.assertEqual((other["sandbox"], other["add_dir"]), ("workspace-write", os.path.join(self.home, "boards")))
+            self.assertEqual((other["sandbox"], other["add_dir"]), ("workspace-write", self.home))
         self.assertEqual(coder["codex_home"], os.path.join(self.tmp.name, "codex-home"))
 
     def test_agents_run_in_their_own_group_with_stdin_closed(self):
@@ -312,6 +312,43 @@ class RolePermissions(DispatchEnv):
         self.assertNotIn("nueva ronda", retry)
         self.assertEqual([r[0] for r in self.records()], ["launch", "resume"])
         self.assertEqual(len(sessions.every()), 1)
+
+    def test_a_failure_after_the_process_started_ends_it_before_freeing_the_item(self):
+        from unittest import mock
+
+        from pantheon import dispatch
+
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.slow]\nlaunch = ["sleep", "30", "{prompt}"]\n')
+        self.approve(coder="slow:m1")
+        real = sessions.touch
+        launched = []
+
+        def failing(record, **changes):
+            if changes.get("pid"):
+                launched.append(changes["pid"])
+                raise OSError("disk full")
+            return real(record, **changes)
+
+        with mock.patch.object(sessions, "touch", failing):
+            with self.assertRaises(OSError):
+                dispatch.run("alpha", "A-1")
+        self.assertEqual(len(launched), 1)
+        self.assertFalse(sessions.pid_running(launched[0]))
+        self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+
+    def test_a_left_session_whose_process_still_runs_blocks_a_launch_and_leave_stops_it(self):
+        self.approve()
+        sleeper = subprocess.Popen(("sleep", "30"), start_new_session=True)
+        self.addCleanup(sleeper.kill)
+        record = sessions.create("fake", "coder", repo="alpha", item="A-1", model="m1", mode="headless")
+        start = sessions.process_stat(sleeper.pid)[1]
+        sessions.touch(record, pid=sleeper.pid, pid_start=start, state="left")
+        self.assertIn("is still running", self.cli(self.alpha, "dispatch", "A-1").stderr)
+        sessions.touch(record, pid=sleeper.pid, pid_start=start, state="active")
+        self.ok(self.alpha, "leave", record["id"])
+        sleeper.wait(timeout=10)
+        self.assertEqual(sessions.load(record["id"])["state"], "left")
 
     def test_a_new_round_is_not_a_retry(self):
         self.env["FAKE_REVIEWER"] = "CHANGES_REQUESTED,APPROVED"

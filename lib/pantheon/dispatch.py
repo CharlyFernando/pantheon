@@ -113,7 +113,6 @@ def running_attempt(slug, item):
             record.get("repo") == slug
             and record.get("item") == item
             and record.get("mode") == "headless"
-            and record.get("state") == "active"
             and record.get("pid")
             and sessions.running(record)
         ):
@@ -248,14 +247,19 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
     except (OSError, ValueError, KeyError) as e:
         raise Refused(f"could not start {agent}: {e}") from e
     children.append(process)
-    sessions.touch(
-        record,
-        pid=process.pid,
-        pid_start=sessions.process_stat(process.pid)[1],
-        log=log_path,
-        launched_turn=header.get("turn", "0"),
-        harness_session=harness,
-    )
+    try:
+        sessions.touch(
+            record,
+            pid=process.pid,
+            pid_start=sessions.process_stat(process.pid)[1],
+            log=log_path,
+            launched_turn=header.get("turn", "0"),
+            harness_session=harness,
+        )
+    except BaseException:
+        sessions.stop_group(process.pid)
+        process.wait()
+        raise
     verb = "resumed" if resumes else "launched"
     return f"{verb} {board.signature(role, agent, record['id'])} on {slug}/{item} (pid {process.pid}, log {log_path})"
 
