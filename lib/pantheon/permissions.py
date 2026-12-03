@@ -63,6 +63,7 @@ NEVER = ("git push", "gh", "glab")
 SECRET_FILES = ("**/.env", "**/.env.*")
 SANDBOX = {"coder": "danger-full-access"}
 DEFAULT_SANDBOX = "workspace-write"
+NO_ATTRIBUTION = {"commit": "", "pr": "", "sessionUrl": False}
 ENV_WILDCARD = re.compile(r"\b[A-Za-z_]\w*=\S*\*")
 
 
@@ -128,7 +129,8 @@ def write_settings(session_id, role, repo=None):
     """Write the Claude settings of the session; return their path."""
     path = settings_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    store.write_text(path, json.dumps({"permissions": profile(role, repo)}, indent=2) + "\n")
+    settings = {"attribution": NO_ATTRIBUTION, "permissions": profile(role, repo)}
+    store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path
 
 

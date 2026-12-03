@@ -415,6 +415,46 @@ class RolePermissions(DispatchEnv):
         other = self.ok(self.alpha, "join", "A-1", "--role", "coder", "--agent", "codex", "--model", "gpt-x")
         self.assertNotEqual(other.split()[1], first.split()[1])
 
+    def test_every_role_settings_carry_an_empty_attribution_and_the_command_has_one_settings(self):
+        self.approve()
+        self.drive()
+        for extra in self.extras():
+            self.assertEqual(extra["settings"]["attribution"], {"commit": "", "pr": "", "sessionUrl": False})
+        for builtin in ("launch", "resume"):
+            template = agents.definition("claude")[builtin]
+            self.assertEqual(template.count("--settings"), 1)
+            self.assertEqual(template[template.index("--settings") + 1], "{settings}")
+        for builtin in ("launch", "resume"):
+            template = agents.definition("codex")[builtin]
+            self.assertIn(agents.CODEX_NO_ATTRIBUTION, template)
+
+    def test_a_derived_codex_resume_uses_overrides_instead_of_exec_only_options(self):
+        launch = [
+            "env", "CODEX_HOME=/x", "codex", "exec", "--json", "--skip-git-repo-check", "-c", agents.CODEX_NO_ATTRIBUTION,
+            "--sandbox", "{sandbox}", "--add-dir", "{board}", "--model", "{model}", "{prompt}",
+        ]
+        resume = agents.derive_resume(launch)
+        self.assertEqual(
+            resume,
+            [
+                "env", "CODEX_HOME=/x", "codex", "exec", "resume", "{session}", "--json", "--skip-git-repo-check",
+                "-c", agents.CODEX_NO_ATTRIBUTION, "-c", 'sandbox_mode="{sandbox}"', "-c", "{writable}",
+                "--model", "{model}", "{prompt}",
+            ],
+        )
+        for forbidden in ("--sandbox", "--add-dir"):
+            self.assertNotIn(forbidden, resume)
+        literal = agents.derive_resume(["codex", "exec", "--sandbox", "read-only", "--add-dir", "/b", "{prompt}"])
+        self.assertNotIn("--sandbox", literal)
+        self.assertIn('sandbox_mode="read-only"', literal)
+        self.assertIn('sandbox_workspace_write.writable_roots=["/b"]', literal)
+        agents.check_template(resume)
+        values = {"sandbox": "danger-full-access", "board": "", "writable": "", "settings": ""}
+        filled = agents.argv(resume, "P", "T1", "m", **values)
+        self.assertIn('sandbox_mode="danger-full-access"', filled)
+        self.assertNotIn("--add-dir", filled)
+        self.assertEqual(filled[-3:], ["--model", "m", "P"])
+
     def test_resume_is_derived_from_launch(self):
         self.assertEqual(
             agents.derive_resume(["c", "--session-id", "{session}", "{prompt}"]), ["c", "--resume", "{session}", "{prompt}"]

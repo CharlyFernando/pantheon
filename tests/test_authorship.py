@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from env import Env, git
 
-from pantheon import agents, authorship, board, dispatch
+from pantheon import agents, authorship, board, dispatch, permissions
 
 TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
@@ -77,11 +77,12 @@ class Signatures(unittest.TestCase):
 class Launch(unittest.TestCase):
     def test_claude_and_codex_start_with_attribution_off(self):
         for mode in ("launch", "resume"):
-            command = agents.argv(agents.BUILTIN["claude"][mode], "go", "u1", "m1")
-            settings = json.loads(command[command.index("--settings") + 1])
-            self.assertEqual(settings, {"attribution": {"commit": "", "pr": "", "sessionUrl": False}})
+            command = agents.argv(agents.definition("claude")[mode], "go", "u1", "m1", settings="/s.json")
+            self.assertEqual(command.count("--settings"), 1)
+            self.assertEqual(command[command.index("--settings") + 1], "/s.json")
+        self.assertEqual(permissions.NO_ATTRIBUTION, {"commit": "", "pr": "", "sessionUrl": False})
         command = agents.argv(agents.BUILTIN["codex"]["launch"], "go", "u1", "")
-        self.assertEqual(command, ["codex", "exec", "-c", 'commit_attribution=""', "go"])
+        self.assertEqual(command, ["codex", "exec", "--json", "-c", 'commit_attribution=""', "go"])
 
     def test_the_prompt_states_the_rule(self):
         for resumed in (False, True):
