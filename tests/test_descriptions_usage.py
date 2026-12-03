@@ -1,5 +1,6 @@
 """Descriptions, brief context and recorded token measurements."""
 
+import fnmatch
 import json
 import os
 import unittest
@@ -61,7 +62,36 @@ class Descriptions(Env):
         for role in ("coder", "reviewer", "qa", "planner"):
             path = permissions.write_settings("s-note", role, "alpha")
             settings = json.loads(Path(path).read_text())
-            self.assertIn(f"Write({self.home}/notes/s-note.md)", settings["permissions"]["allow"])
+            self.assertIn(f"Edit({self.home}/notes/s-note.md)", settings["permissions"]["allow"])
+
+    def test_note_file_allow_is_not_shadowed_by_a_file_deny(self):
+        for role in permissions.PANTHEON_COMMANDS:
+            with self.subTest(role=role):
+                path = permissions.write_settings("s-note", role, "alpha")
+                rules = json.loads(Path(path).read_text())["permissions"]
+                note = f"{self.home}/notes/s-note.md"
+                self.assertIn(f"Edit({note})", rules["allow"])
+                for allow in rules["allow"]:
+                    if not allow.startswith("Edit("):
+                        continue
+                    for deny in rules["deny"]:
+                        if deny.startswith("Edit("):
+                            self.assertFalse(fnmatch.fnmatchcase(allow[5:-1], deny[5:-1]), (role, allow, deny))
+        coder = permissions.profile("coder", "alpha")
+        for protected in (f"{self.home}/boards/item.md", f"{self.home}/sessions/s-note.json",
+                          f"{self.home}/agents/s-note.json", f"{agents.SKILL_DIR}/pantheon.py", f"{self.alpha}/.env"):
+            self.assertTrue(any(fnmatch.fnmatchcase(protected, rule[5:-1])
+                                for rule in coder["deny"] if rule.startswith("Edit(")), protected)
+
+    def test_git_reads_with_C_are_allowed_without_allowing_mutations(self):
+        for role in permissions.PANTHEON_COMMANDS:
+            rules = permissions.profile(role, "alpha")
+            allowed = [rule[5:-1] for rule in rules["allow"] if rule.startswith("Bash(")]
+            for command in ("git -C /tmp/repo show --stat HEAD", "git -C /tmp/repo diff",
+                            "git -C /tmp/repo status --short", "git -C /tmp/repo branch --show-current"):
+                self.assertTrue(any(fnmatch.fnmatchcase(command, pattern) for pattern in allowed), (role, command))
+            for command in ("git -C /tmp/repo push", "git -C /tmp/repo add file.py", "git -C /tmp/repo commit -m fix"):
+                self.assertFalse(any(fnmatch.fnmatchcase(command, pattern) for pattern in allowed), (role, command))
 
     def test_prompt_uses_brief_and_a_note_outside_worktree(self):
         prompt = dispatch.prompt("alpha", "X", "coder", "s-test", {"worktree": self.alpha}, False)

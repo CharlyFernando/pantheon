@@ -101,7 +101,10 @@ def profile(role, repo=None, pantheon=None):
     allow = []
     for name in PANTHEON_COMMANDS[role]:
         allow += bash(f"{pantheon} {name}")
-    for prefix in GIT_READ + SHELL_READ:
+    for prefix in GIT_READ:
+        allow += bash(prefix)
+        allow += bash(prefix.replace("git ", "git -C * ", 1))
+    for prefix in SHELL_READ:
         allow += bash(prefix)
     allow += READ_TOOLS
     deny = []
@@ -116,7 +119,8 @@ def profile(role, repo=None, pantheon=None):
         for prefix in CODER_GIT_DENIED:
             deny += bash(prefix)
         deny += [f"Edit({pattern})" for pattern in SECRET_FILES]
-        deny += [f"Edit({store.home()}/**)", f"Edit({agents.SKILL_DIR}/**)"]
+        deny += [f"Edit({store.home()}/{directory}/**)" for directory in ("boards", "sessions", "agents")]
+        deny.append(f"Edit({agents.SKILL_DIR}/**)")
     allow += extra_rules(repo)
     return {"allow": allow, "deny": deny}
 
@@ -132,7 +136,7 @@ def write_settings(session_id, role, repo=None):
     notes = os.path.join(store.home(), "notes")
     os.makedirs(notes, exist_ok=True)
     settings = {"attribution": NO_ATTRIBUTION, "permissions": profile(role, repo)}
-    settings["permissions"]["allow"].append(f"Write({notes}/{session_id}.md)")
+    settings["permissions"]["allow"].append(f"Edit({notes}/{session_id}.md)")
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path
 
