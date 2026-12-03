@@ -93,6 +93,13 @@ def bash(prefix):
     return [f"Bash({prefix})", f"Bash({prefix} *)"]
 
 
+def file_rule(tool, pattern):
+    """A Claude file rule, with absolute paths rooted at the filesystem."""
+    if os.path.isabs(pattern):
+        pattern = "//" + pattern.lstrip("/")
+    return f"{tool}({pattern})"
+
+
 def profile(role, repo=None, pantheon=None):
     """{"allow": [...], "deny": [...]} in Claude Code rule syntax for `role`."""
     if role not in PANTHEON_COMMANDS:
@@ -112,16 +119,16 @@ def profile(role, repo=None, pantheon=None):
         deny += bash(prefix)
     deny += [f"Bash(git -C * {subcommand}*)" for subcommand in ("push", "add", "commit")]
     for pattern in SECRET_FILES:
-        deny.append(f"Read({pattern})")
+        deny.append(file_rule("Read", pattern))
     if role == "coder":
         allow.append("Edit")
         for prefix in CODER_GIT:
             allow += bash(prefix)
         for prefix in CODER_GIT_DENIED:
             deny += bash(prefix)
-        deny += [f"Edit({pattern})" for pattern in SECRET_FILES]
-        deny += [f"Edit({store.home()}/{directory}/**)" for directory in ("boards", "sessions", "agents")]
-        deny.append(f"Edit({agents.SKILL_DIR}/**)")
+        deny += [file_rule("Edit", pattern) for pattern in SECRET_FILES]
+        deny += [file_rule("Edit", f"{store.home()}/{directory}/**") for directory in ("boards", "sessions", "agents")]
+        deny.append(file_rule("Edit", f"{agents.SKILL_DIR}/**"))
     allow += extra_rules(repo)
     return {"allow": allow, "deny": deny}
 
@@ -137,7 +144,7 @@ def write_settings(session_id, role, repo=None):
     notes = os.path.join(store.home(), "notes")
     os.makedirs(notes, exist_ok=True)
     settings = {"attribution": NO_ATTRIBUTION, "permissions": profile(role, repo)}
-    settings["permissions"]["allow"].append(f"Edit({notes}/{session_id}.md)")
+    settings["permissions"]["allow"].append(file_rule("Edit", f"{notes}/{session_id}.md"))
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path
 

@@ -62,7 +62,25 @@ class Descriptions(Env):
         for role in ("coder", "reviewer", "qa", "planner"):
             path = permissions.write_settings("s-note", role, "alpha")
             settings = json.loads(Path(path).read_text())
-            self.assertIn(f"Edit({self.home}/notes/s-note.md)", settings["permissions"]["allow"])
+            self.assertIn(f"Edit(/{self.home}/notes/s-note.md)", settings["permissions"]["allow"])
+
+    def test_absolute_file_rules_use_double_slash(self):
+        for role in permissions.PANTHEON_COMMANDS:
+            with self.subTest(role=role):
+                path = permissions.write_settings("s-note", role, "alpha")
+                rules = json.loads(Path(path).read_text())["permissions"]
+                self.assertIn(f"Edit(/{self.home}/notes/s-note.md)", rules["allow"])
+                self.assertIn("Read(**/.env)", rules["deny"])
+                if role == "coder":
+                    for directory in ("boards", "sessions", "agents"):
+                        self.assertIn(f"Edit(/{self.home}/{directory}/**)", rules["deny"])
+                    self.assertIn(f"Edit(/{agents.SKILL_DIR}/**)", rules["deny"])
+                    self.assertIn("Edit(**/.env)", rules["deny"])
+                for rule in rules["allow"] + rules["deny"]:
+                    tool, _, pattern = rule.partition("(")
+                    if tool in ("Read", "Edit", "Write") and pattern.startswith("/"):
+                        self.assertTrue(pattern.startswith("//"), rule)
+                        self.assertFalse(pattern.startswith("///"), rule)
 
     def test_note_file_allow_is_not_shadowed_by_a_file_deny(self):
         for role in permissions.PANTHEON_COMMANDS:
@@ -70,7 +88,7 @@ class Descriptions(Env):
                 path = permissions.write_settings("s-note", role, "alpha")
                 rules = json.loads(Path(path).read_text())["permissions"]
                 note = f"{self.home}/notes/s-note.md"
-                self.assertIn(f"Edit({note})", rules["allow"])
+                self.assertIn(f"Edit(/{note})", rules["allow"])
                 for allow in rules["allow"]:
                     if not allow.startswith("Edit("):
                         continue
@@ -80,7 +98,7 @@ class Descriptions(Env):
         coder = permissions.profile("coder", "alpha")
         for protected in (f"{self.home}/boards/item.md", f"{self.home}/sessions/s-note.json",
                           f"{self.home}/agents/s-note.json", f"{agents.SKILL_DIR}/pantheon.py", f"{self.alpha}/.env"):
-            self.assertTrue(any(fnmatch.fnmatchcase(protected, rule[5:-1])
+            self.assertTrue(any(fnmatch.fnmatchcase("/" + protected, rule[5:-1])
                                 for rule in coder["deny"] if rule.startswith("Edit(")), protected)
 
     def test_git_reads_with_C_are_allowed_without_allowing_mutations(self):
