@@ -271,10 +271,12 @@ class RolePermissions(DispatchEnv):
                 self.assertIn(denied, rules["deny"])
             self.assertFalse([r for r in rules["allow"] if re.search(r"\w=\S*\*", r)])
         self.assertIn("Edit", by_role["coder"]["allow"])
+        self.assertIn("Write", by_role["coder"]["allow"])
         self.assertIn("Bash(git commit *)", by_role["coder"]["allow"])
         self.assertIn("Bash(git add -A *)", by_role["coder"]["deny"])
         for role in ("reviewer", "qa"):
             self.assertNotIn("Edit", by_role[role]["allow"])
+            self.assertNotIn("Write", by_role[role]["allow"])
             self.assertFalse([r for r in by_role[role]["allow"] if "git commit" in r or "git add" in r])
 
     def test_the_settings_file_goes_when_the_session_closes(self):

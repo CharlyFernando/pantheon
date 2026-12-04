@@ -98,8 +98,9 @@ class Descriptions(Env):
         coder = permissions.profile("coder", "alpha")
         for protected in (f"{self.home}/boards/item.md", f"{self.home}/sessions/s-note.json",
                           f"{self.home}/agents/s-note.json", f"{agents.SKILL_DIR}/pantheon.py", f"{self.alpha}/.env"):
-            self.assertTrue(any(fnmatch.fnmatchcase("/" + protected, rule[5:-1])
-                                for rule in coder["deny"] if rule.startswith("Edit(")), protected)
+            for tool in ("Edit", "Write"):
+                self.assertTrue(any(fnmatch.fnmatchcase("/" + protected, rule[len(tool) + 1:-1])
+                                    for rule in coder["deny"] if rule.startswith(f"{tool}(")), (tool, protected))
 
     def test_git_reads_with_C_are_allowed_without_allowing_mutations(self):
         for role in permissions.PANTHEON_COMMANDS:

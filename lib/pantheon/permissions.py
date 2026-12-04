@@ -93,6 +93,9 @@ def bash(prefix):
     return [f"Bash({prefix})", f"Bash({prefix} *)"]
 
 
+WRITE_TOOLS = ("Edit", "Write")
+
+
 def file_rule(tool, pattern):
     """A Claude file rule, with absolute paths rooted at the filesystem."""
     if os.path.isabs(pattern):
@@ -121,14 +124,14 @@ def profile(role, repo=None, pantheon=None):
     for pattern in SECRET_FILES:
         deny.append(file_rule("Read", pattern))
     if role == "coder":
-        allow.append("Edit")
+        allow += list(WRITE_TOOLS)
         for prefix in CODER_GIT:
             allow += bash(prefix)
         for prefix in CODER_GIT_DENIED:
             deny += bash(prefix)
-        deny += [file_rule("Edit", pattern) for pattern in SECRET_FILES]
-        deny += [file_rule("Edit", f"{store.home()}/{directory}/**") for directory in ("boards", "sessions", "agents")]
-        deny.append(file_rule("Edit", f"{agents.SKILL_DIR}/**"))
+        protected = [*SECRET_FILES, *(f"{store.home()}/{directory}/**" for directory in ("boards", "sessions", "agents"))]
+        protected.append(f"{agents.SKILL_DIR}/**")
+        deny += [file_rule(tool, pattern) for tool in WRITE_TOOLS for pattern in protected]
     allow += extra_rules(repo)
     return {"allow": allow, "deny": deny}
 
