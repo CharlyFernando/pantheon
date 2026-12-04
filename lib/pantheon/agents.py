@@ -5,57 +5,73 @@ config. `launch` starts a new conversation and `resume` continues one; both
 are argv lists whose items may hold these placeholders:
 
     {prompt}   the instructions for this turn
-    {session}  the agent's own conversation id (a UUID Pantheon chooses)
+    {session}  the agent's own conversation id (a UUID Pantheon chooses, or the
+               one a Codex first turn reports with --json)
     {model}    the model of the role, from the cast
     {skill}    the Pantheon skill directory
+    {settings} the Claude settings file generated for the role (permissions.py)
+    {sandbox}, {board}, {writable}
+               the Codex sandbox of the role, the board directory it may
+               write to, and the `-c` override that grants it
 
-An argv item that is exactly "{model}" is dropped, with the flag before it,
-when the cast names no model. `headless = false` marks an agent that only a
+`resume` is derived from `launch` when omitted; `[]` says the agent cannot
+resume. `codex_home` sets CODEX_HOME for that agent.
+
+An argv item that is exactly one placeholder with an empty value (the model
+of a cast that names none, `{board}` of a coder) is dropped, with the flag
+before it. `headless = false` marks an agent that only a
 human joins from its own interface; `enabled = false` keeps an agent out of
 any cast.
+
+`CODEX_NO_ATTRIBUTION` keeps Codex from signing a commit. The settings
+generated for Claude (permissions.py) carry the empty attribution that keeps
+it from signing commits and PRs.
 
 The cast of an item maps each role of its flow to `agent` or `agent:model`,
 stored in the header as `cast: coder=claude:claude-opus-5-5 reviewer=gentle`.
 """
 
+import datetime
+import json
 import os
+import re
 import shlex
+import string
 
 from . import board, store
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+
+CODEX_NO_ATTRIBUTION = 'commit_attribution=""'
+SANDBOX_OVERRIDE = 'sandbox_mode="{sandbox}"'
+
 BUILTIN = {
     "claude": {
-        "enabled": True,
-        "headless": True,
-        "model": "",
-        "launch": ["claude", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"],
-        "resume": ["claude", "-p", "--resume", "{session}", "--model", "{model}", "{prompt}"],
+        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "json", "{prompt}"],
     },
     "gentle": {
-        "enabled": True,
-        "headless": True,
-        "model": "",
         "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
         "resume": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
     },
     "opencode": {
-        "enabled": True,
-        "headless": True,
-        "model": "",
         "launch": ["opencode", "run", "--session", "{session}", "--model", "{model}", "{prompt}"],
         "resume": ["opencode", "run", "--session", "{session}", "--model", "{model}", "{prompt}"],
     },
     "codex": {
         "enabled": False,
-        "headless": True,
-        "model": "",
-        "launch": ["codex", "exec", "--model", "{model}", "{prompt}"],
-        "resume": [],
+        "launch": [
+            "codex", "exec", "--json", "-c", CODEX_NO_ATTRIBUTION, "--sandbox", "{sandbox}", "--add-dir", "{board}",
+            "--model", "{model}", "{prompt}",
+        ],
+        "resume": [
+            "codex", "exec", "resume", "--json", "-c", CODEX_NO_ATTRIBUTION, "-c", SANDBOX_OVERRIDE, "-c", "{writable}",
+            "--model", "{model}", "{session}", "{prompt}",
+        ],
     },
-    "antigravity": {"enabled": True, "headless": False, "model": "", "launch": [], "resume": []},
+    "antigravity": {"headless": False},
 }
+PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable")
 
 
 def definitions():
@@ -63,8 +79,63 @@ def definitions():
     configured = store.load_config().get("agents", {})
     merged = {}
     for name in dict.fromkeys(list(BUILTIN) + list(configured)):
-        merged[name] = {**{"enabled": True, "headless": True, "model": "", "launch": [], "resume": []}, **BUILTIN.get(name, {}), **configured.get(name, {})}
+        spec = {**{"enabled": True, "headless": True, "model": "", "launch": [], "resume": None}, **BUILTIN.get(name, {})}
+        spec.update(configured.get(name, {}))
+        for mode in ("launch", "resume"):
+            template = spec.get(mode)
+            if isinstance(template, list) and all(isinstance(part, str) for part in template) and any(os.path.basename(part) == "claude" for part in template):
+                template = list(template)
+                if "--output-format" in template:
+                    at = template.index("--output-format")
+                    template[at + 1:at + 2] = ["json"]
+                else:
+                    at = template.index("{prompt}") if "{prompt}" in template else len(template)
+                    template[at:at] = ["--output-format", "json"]
+                spec[mode] = template
+        if spec["resume"] is None:
+            spec["resume"] = derive_resume(spec["launch"])
+        merged[name] = spec
     return merged
+
+
+def derive_resume(launch):
+    """The command that continues a conversation, from the one that starts it, or [] when none can.
+
+    `--session-id` becomes `--resume`; a command that never names the
+    conversation (Codex) continues it with `exec resume {session}`.
+    """
+    if not launch:
+        return []
+    if any("{session}" in part for part in launch):
+        return ["--resume" if part == "--session-id" else part for part in launch]
+    if "exec" in launch:
+        at = launch.index("exec") + 1
+        return launch[:at] + ["resume", "{session}"] + codex_resume_options(launch[at:])
+    return []
+
+
+def codex_resume_options(options):
+    """`options` of `codex exec` as `codex exec resume` takes them.
+
+    `resume` has no --sandbox or --add-dir: they become `-c` overrides.
+    """
+    converted = []
+    skip = False
+    for index, part in enumerate(options):
+        if skip:
+            skip = False
+            continue
+        value = options[index + 1] if index + 1 < len(options) else ""
+        if part == "--sandbox" and value:
+            converted += ["-c", SANDBOX_OVERRIDE if value == "{sandbox}" else f'sandbox_mode="{value}"']
+            skip = True
+        elif part == "--add-dir" and value:
+            roots = "{writable}" if value == "{board}" else f"sandbox_workspace_write.writable_roots={json.dumps([value])}"
+            converted += ["-c", roots]
+            skip = True
+        else:
+            converted.append(part)
+    return converted
 
 
 def definition(name):
@@ -114,6 +185,10 @@ def complete_cast(flow, given):
         if not spec.get("enabled", True):
             raise ValueError(f"agent {agent} is disabled in the config")
         cast[role] = (agent, model or spec.get("model", ""))
+    aliases = store.load_config().get("models", {}).get("aliases", {})
+    for role, (agent, model) in cast.items():
+        if role in board.CHECKERS:
+            cast[role] = (agent, board.exact_model(model, aliases))
     producer = cast.get(flow[0], ("", ""))[1]
     for role in board.CHECKERS:
         if role in cast and board.same_model(cast[role][1], producer):
@@ -121,12 +196,32 @@ def complete_cast(flow, given):
     return cast
 
 
-def argv(template, prompt, session, model, skill=SKILL_DIR):
-    """The command line of `template` with its placeholders filled."""
-    values = {"prompt": prompt, "session": session, "model": model, "skill": skill}
+def check_template(template, name="the command"):
+    """ValueError when `template` is empty or uses a placeholder Pantheon does not fill."""
+    if not template or not all(isinstance(part, str) for part in template):
+        raise ValueError(f"{name} is a non-empty list of strings")
+    for part in template:
+        try:
+            fields = [field for _, field, _, _ in string.Formatter().parse(part) if field is not None]
+        except ValueError as e:
+            raise ValueError(f"{name}: {part!r} is not a valid template: {e}") from e
+        for field in fields:
+            if field not in PLACEHOLDERS:
+                raise ValueError(f"{name}: unknown placeholder {{{field}}}; they are {', '.join(PLACEHOLDERS)}")
+
+
+def argv(template, prompt, session, model, skill=SKILL_DIR, **extra):
+    """The command line of `template` with its placeholders filled.
+
+    An item that is exactly one placeholder whose value is empty is dropped,
+    with the flag before it.
+    """
+    values = {name: "" for name in PLACEHOLDERS}
+    values.update(prompt=prompt, session=session, model=model, skill=skill, **extra)
     filled = []
     for part in template:
-        if part == "{model}" and not model:
+        bare = part[1:-1] if part.startswith("{") and part.endswith("}") else None
+        if bare in values and not values[bare]:
             if filled and filled[-1].startswith("-"):
                 filled.pop()
             continue
@@ -137,3 +232,156 @@ def argv(template, prompt, session, model, skill=SKILL_DIR):
 def describe(command):
     """The command line for a log, with the prompt shortened."""
     return " ".join(shlex.quote(p if len(p) < 80 else p[:77] + "...") for p in command)
+
+
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+EXCERPT = 240
+BILLING_GENERIC = (
+    r"insufficient[_ ](?:quota|funds|balance|credits?)",
+    r"exceeded your current quota",
+    r"credit balance is too low",
+    r"out of (?:credits|quota)",
+    r"billing (?:details|hard limit|account|issue|is not active)",
+    r"(?:usage|quota|rate) limit (?:reached|exceeded|hit)",
+    r"hit your (?:usage )?limit",
+)
+BILLING_PATTERNS = {
+    "claude": (
+        r"claude (?:ai )?usage limit reached",
+        r"\d+-hour limit reached",
+        r"you(?:'ve| have) reached your (?:usage|plan) limit",
+    ),
+    "codex": (r"you(?:'ve| have) hit your usage limit", r"usage_limit_reached"),
+    "gentle": (r"insufficient balance", r"quota exceeded"),
+    "opencode": (r"insufficient[_ ]quota", r"insufficient balance", r"credit balance"),
+}
+
+
+class StateError(ValueError):
+    """`agents-state.json` exists and cannot be read."""
+
+
+def stamp(moment=None):
+    return (moment or datetime.datetime.now(datetime.timezone.utc)).strftime(STAMP)
+
+
+def parse_stamp(value):
+    try:
+        return datetime.datetime.strptime(value, STAMP).replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def state_path():
+    """`<home>/agents-state.json`: the agents that ran out of balance or quota, never the user's config.
+
+    Each entry holds `since`, `cause`, `until` (when the warning said the
+    agent frees up, or ""), `model` and `checked`. Elios marks an agent after
+    an attempt ended with a billing, balance, quota or usage-limit warning in
+    its log; clears it when it answers a probe, when `until` passes, or when
+    another session of the agent ends well. `dispatch` launches nothing to a
+    marked agent. The wordings are the documented ones of each tool, not
+    captured from a real account: one that is missing here shows up as a plain
+    failure and costs one retry.
+    """
+    return os.path.join(store.home(), "agents-state.json")
+
+
+def unavailable():
+    """{agent: entry} of the agents marked unavailable; StateError when the file cannot be read."""
+    try:
+        with open(state_path(), encoding="utf-8") as source:
+            state = json.load(source)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise StateError(f"cannot read {state_path()}: {e}") from e
+    if not isinstance(state, dict) or not all(isinstance(entry, dict) for entry in state.values()):
+        raise StateError(f"cannot read {state_path()}: not a table of agents")
+    return state
+
+
+def save_unavailable(state):
+    os.makedirs(store.home(), exist_ok=True)
+    store.write_text(state_path(), json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+
+def mark_unavailable(agent, cause, until="", model="", now=None):
+    state = unavailable()
+    when = stamp(now)
+    state[agent] = {"since": when, "cause": cause, "until": until, "model": model, "checked": when}
+    save_unavailable(state)
+    return state[agent]
+
+
+def update_unavailable(agent, **changes):
+    state = unavailable()
+    if agent in state:
+        state[agent].update(changes)
+        save_unavailable(state)
+
+
+def clear_unavailable(agent):
+    state = unavailable()
+    if state.pop(agent, None) is None:
+        return False
+    save_unavailable(state)
+    return True
+
+
+def probe_due(entry, recheck_minutes, now=None):
+    """Whether an unavailable agent is worth probing: its release time passed, or the recheck interval did."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    until = parse_stamp(entry.get("until"))
+    if until is not None:
+        return now >= until
+    checked = parse_stamp(entry.get("checked")) or parse_stamp(entry.get("since"))
+    return checked is None or (now - checked).total_seconds() >= float(recheck_minutes) * 60
+
+
+def release_time(text, now=None):
+    """The moment a warning says the agent frees up, as a stamp, or ""."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    epoch = re.search(r"limit reached\|(\d{10})\b", text)
+    if epoch:
+        return stamp(datetime.datetime.fromtimestamp(int(epoch.group(1)), datetime.timezone.utc))
+    iso = re.search(r"\b(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:Z|\+00:00)", text)
+    if iso:
+        return iso.group(1) + "Z"
+    relative = re.search(r"(?:try again|retry|resets?|available again) in (\d+) ?(hours?|h|minutes?|min|m)\b", text, re.I)
+    if relative:
+        seconds = int(relative.group(1)) * (3600 if relative.group(2).lower().startswith("h") else 60)
+        return stamp(now + datetime.timedelta(seconds=seconds))
+    clock = re.search(r"(?:try again|retry|resets?|available again)(?: at)? (\d{1,2})(?::(\d{2}))?\s*([ap]m)?\b", text, re.I)
+    if clock:
+        hour, minute = int(clock.group(1)), int(clock.group(2) or 0)
+        meridiem = (clock.group(3) or "").lower()
+        if meridiem == "pm" and hour < 12:
+            hour += 12
+        elif meridiem == "am" and hour == 12:
+            hour = 0
+        if hour < 24 and minute < 60:
+            local = now.astimezone().replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if local <= now.astimezone():
+                local += datetime.timedelta(days=1)
+            return stamp(local.astimezone(datetime.timezone.utc))
+    return ""
+
+
+def detect_billing(agent, text, now=None):
+    """(cause, until) when `text` carries a billing or quota warning of `agent`, else None."""
+    patterns = BILLING_PATTERNS.get(agent, ()) + BILLING_GENERIC
+    for line in text.splitlines():
+        if any(re.search(pattern, line, re.I) for pattern in patterns):
+            return line.strip()[:EXCERPT], release_time(line, now) or release_time(text, now)
+    return None
+
+
+def read_log(path, offset=0):
+    """What an attempt wrote to its log from `offset`, or ""."""
+    try:
+        with open(path, "rb") as source:
+            source.seek(offset or 0)
+            return source.read().decode("utf-8", errors="replace")
+    except (OSError, TypeError):
+        return ""

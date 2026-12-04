@@ -17,6 +17,7 @@ import fcntl
 import os
 import re
 import subprocess
+import sys
 import tomllib
 
 HEADER_KEYS = (
@@ -27,6 +28,7 @@ HEADER_KEYS = (
     "flow",
     "cast",
     "approved",
+    "approval",
     "turn",
     "next",
     "holder",
@@ -169,6 +171,18 @@ def repo_dir(slug, common=None):
     return path
 
 
+def main_checkout(slug):
+    """The main working tree of `slug`'s repo, from its board's `.repo` marker, or None."""
+    try:
+        with open(os.path.join(boards_root(), check_name("repo", slug), ".repo"), encoding="utf-8") as source:
+            common = source.read().strip()
+    except FileNotFoundError:
+        return None
+    if os.path.basename(os.path.normpath(common)) != ".git":
+        return None
+    return os.path.dirname(os.path.normpath(common))
+
+
 def repos():
     """Every repo that has a board, by name."""
     try:
@@ -219,7 +233,15 @@ def parse(text):
     raise ValueError("the item header is not closed")
 
 
+def validate_header(header):
+    """Header fields are single-line scalars, never embedded header syntax."""
+    for key, value in header.items():
+        if any(character in str(key) + str(value) for character in "\r\n\v\f\x85\u2028\u2029"):
+            raise ValueError(f"header field {key!r} must be a single line")
+
+
 def render(header, history):
+    validate_header(header)
     keys = [k for k in HEADER_KEYS if k in header] + sorted(set(header) - set(HEADER_KEYS))
     body = "".join(f"{key}: {header[key]}\n" for key in keys)
     return f"---\n{body}---\n{history}"
@@ -239,7 +261,7 @@ def read_plan(slug, item):
         return source.read().strip()
 
 
-def items(slugs):
+def items(slugs, warn=False):
     """Every readable item of the given repos as (repo, name, header, history).
 
     Hidden and temporary files are left out, and so is a file that cannot be
@@ -258,7 +280,9 @@ def items(slugs):
             try:
                 with open(os.path.join(directory, name), encoding="utf-8") as source:
                     header, history = parse(source.read())
-            except (OSError, ValueError, UnicodeDecodeError):
+            except (OSError, ValueError, UnicodeDecodeError) as error:
+                if warn:
+                    print(f"warning: unreadable item {slug}/{name[:-3]}: {error}", file=sys.stderr)
                 continue
             found.append((slug, name[: -len(".md")], header, history))
     return found

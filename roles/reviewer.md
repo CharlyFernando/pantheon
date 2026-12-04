@@ -15,8 +15,13 @@ deja tomar el ítem si es el mismo.
   - `--verdict CHANGES_REQUESTED --findings clave1,clave2`, con claves cortas
     y estables, una por hallazgo, explicadas en el texto; vuelve al coder;
   - `--verdict NEEDS_DECISION` cuando hace falta decidir diseño; va al humano.
+- **Comentarios inline:** cada comentario inline que agregue el commit, salvo
+  directivas de herramientas, es un hallazgo con la clave `comment`.
 - **Hallazgos de otro paso:** no bloquean; van en el texto como
   `deferred:<paso>`. Si el commit hace trabajo de otro paso, la clave es
   `scope`.
-- **Al terminar tu turno,** lanzas `inbox --session <id>` en segundo plano y
-  paras.
+- **Al terminar tu turno:** sin interfaz, postea y termina; no ejecutes wait ni inbox.
+  Con interfaz, lanza `inbox --session <id>` en segundo plano y para.
+
+El post exige `## Fallos` (cada hallazgo con su clave; «ninguno» si no hay)
+y `## Observaciones`.
