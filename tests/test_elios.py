@@ -83,7 +83,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         with open(os.path.join(self.tmp.name, "flaky.py"), "w", encoding="utf-8") as target:
             target.write(FLAKY)
         self.elios_config()
-        self.ok(self.alpha, "init", "A-1", "--new-worktree")
+        self.opened(self.alpha, "A-1", "--new-worktree")
         self.addCleanup(self.stop_agents)
 
     def elios_config(self, extra=""):
@@ -515,7 +515,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
             process.wait()
 
     def test_manual_agents_and_failed_launches_are_told_once(self):
-        self.ok(self.alpha, "init", "A-2", "--new-worktree")
+        self.opened(self.alpha, "A-2", "--new-worktree")
         self.approve("ide:gemini-3")
         self.approve("ghost:m1", item="A-2")
         watcher = elios.Elios()
@@ -550,7 +550,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.approve()
         elios.Elios().tick()
         self.assertEqual(self.told(), [], "an agent turn that was already pending at the start is old")
-        self.ok(self.alpha, "init", "A-2", "--new-worktree")
+        self.opened(self.alpha, "A-2", "--new-worktree")
         watcher = elios.Elios()
         watcher.tick()
         self.approve(item="A-2")
@@ -609,7 +609,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertIn("is the human's", self.cli(self.alpha, "elios", "--once").stderr)
 
     def test_a_broken_item_or_notifier_does_not_stop_the_watch(self):
-        self.ok(self.alpha, "init", "A-0", "--new-worktree")
+        self.opened(self.alpha, "A-0", "--new-worktree")
         header, history = store.read("alpha", "A-0")
         store.write("alpha", "A-0", {**header, "approved": "x", "cast": "broken"}, history)
         with open(self.config, encoding="utf-8") as source:
@@ -623,7 +623,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertIn("alpha/A-1", watcher.state["tried"])
 
     def test_an_agent_out_of_balance_is_marked_hands_the_turn_over_and_keeps_the_retry(self):
-        self.ok(self.alpha, "init", "A-2", "--new-worktree")
+        self.opened(self.alpha, "A-2", "--new-worktree")
         self.approve("broke:m1")
         watcher = elios.Elios()
         watcher.tick()

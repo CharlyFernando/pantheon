@@ -12,7 +12,21 @@ import subprocess
 import sys
 import time
 
-from . import agents, authorship, board, dispatch, elios, permissions, plans, sessions, store
+from . import (
+    agents,
+    authorship,
+    batch,
+    board,
+    dashboard,
+    dispatch,
+    elios,
+    orchestrator,
+    permissions,
+    plans,
+    sessions,
+    store,
+    worktrees,
+)
 
 ROLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "roles")
 COMMON_RULES = os.path.join(os.path.dirname(ROLES_DIR), "rules", "autoria.md")
@@ -144,6 +158,17 @@ def print_item(slug, header, text):
         print(context, end="")
 
 
+def acting(args):
+    """(role, record) of whoever runs a command the human or an orchestrator may run: no session is the human."""
+    if getattr(args, "session", None) or os.environ.get("PANTHEON_SESSION"):
+        return identity(args)
+    return "human", None
+
+
+class StepRefused(Failure):
+    """A step could not be opened; the plan's orchestrator hears about it."""
+
+
 def cmd_init(args):
     explicit = args.repo
     try:
@@ -157,7 +182,34 @@ def cmd_init(args):
     store.validate_header(vars(args))
     if args.max_rounds < 1:
         raise Failure("--max-rounds must be positive")
+    role, record = acting(args)
+    if role not in ("human", "orchestrator"):
+        raise Failure("items are opened by the human or an orchestrator")
+    if record and (args.kind == "plan" or args.plan is None):
+        raise Failure("an orchestrator opens the steps of its plan: --plan PLAN --step N")
     store.repo_dir(slug, common)
+    try:
+        return open_item(args, slug, common, role, record)
+    except StepRefused as e:
+        orchestrator.alert(
+            slug, args.plan, record, f"abrir el paso {args.step} como {args.item}", str(e),
+            "no crear nada: ni rama, ni carpeta, ni ítem", author=role,
+        )
+        raise
+
+
+def step_merges(slug, plan_name, step, pairs, steps):
+    """[(branch, label)] of the steps `step` needs that have an item with a branch."""
+    opened = plans.step_items(plan_name, pairs)
+    merges = []
+    for need in steps.get(step, ()):
+        if need in opened and opened[need][1].get("branch"):
+            name, header = opened[need]
+            merges.append((header["branch"], f"paso {need} ({name})"))
+    return merges
+
+
+def open_item(args, slug, common, role, record):
     with store.locked(slug):
         path = store.item_path(slug, args.item)
         if os.path.exists(path):
@@ -172,6 +224,7 @@ def cmd_init(args):
         if args.step is not None and args.step < 1:
             raise Failure("steps are numbered from 1")
         fields = {}
+        title, description, mandate, merges = args.title, "", None, []
         if args.plan:
             try:
                 plan_header, _ = store.read(slug, args.plan)
@@ -183,6 +236,12 @@ def cmd_init(args):
                 raise Failure(
                     f"plan {args.plan} v{plan_header.get('plan_version', '0')} is not approved by the human"
                 )
+            if record:
+                try:
+                    orchestrator.require(slug, plan_header, record)
+                except PermissionError as e:
+                    raise Failure(e) from e
+            mandate = orchestrator.mandate_of(slug, plan_header)
             steps = plans.read_steps(plan_header.get("steps"))
             if args.step not in steps:
                 raise Failure(f"plan {args.plan} has no step {args.step}")
@@ -201,9 +260,28 @@ def cmd_init(args):
                 needs=",".join(map(str, steps.get(args.step, ()))),
                 plan_version=plan_header["plan_version"],
             )
+            try:
+                text = store.read_plan(slug, args.plan)
+                written = plans.parse_steps(text).get(args.step)
+            except (OSError, ValueError):
+                text, written = "", None
+            difficulty = plans.read_difficulties(plan_header.get("difficulties")).get(args.step) or getattr(
+                written, "difficulty", ""
+            )
+            if difficulty:
+                fields.update(difficulty=difficulty, level=difficulty)
+            title = title or (written.title if written else "")
+            description = plans.step_text(text, args.step) if text else ""
+            merges = step_merges(slug, args.plan, args.step, pairs, steps)
         cwd = os.getcwd()
-        if args.new_worktree:
-            worktree, branch = new_worktree(slug, args.item, args.branch, args.base, common)
+        if args.new_worktree or (mandate and not args.worktree and not args.branch):
+            base = args.base or (mandate or {}).get("base") or "HEAD"
+            try:
+                worktree, branch = new_worktree(slug, args.item, args.branch, base, common, merges)
+            except worktrees.Refused as e:
+                if mandate:
+                    raise StepRefused(e) from e
+                raise Failure(e) from e
         else:
             worktree = args.worktree or (store.git(cwd, "rev-parse", "--show-toplevel") if common else None)
             branch = args.branch or (store.git(cwd, "branch", "--show-current") if common else None)
@@ -216,26 +294,29 @@ def cmd_init(args):
             mr=args.mr or "",
             commit="",
         )
-        header = board.new_item(args.item, slug, args.title, args.max_rounds, flow=args.flow, **fields)
-        store.write(slug, args.item, header, f"\n# {args.item}\n")
+        header = board.new_item(args.item, slug, title, args.max_rounds, flow=args.flow, **fields)
+        history = f"\n# {args.item}\n"
+        if description:
+            header, history = board.apply_note(
+                header,
+                history,
+                role,
+                f"Paso {args.step} de {args.plan}: {title}\n\n{description}",
+                agent=record["agent"] if record else None,
+                session_id=record["id"] if record else None,
+            )
+        store.write(slug, args.item, header, history)
     print(f"{slug}/{args.item}")
     return 0
 
 
-def new_worktree(slug, item, branch, base, common):
-    """Create the item's worktree at the configured path; return (path, branch)."""
+def new_worktree(slug, item, branch, base, common, merges=()):
+    """Create the item's worktree at the configured path, merging `merges`; return (path, branch)."""
     if not common:
         raise Failure("--new-worktree needs a git repo")
-    template = store.load_config().get("worktrees", {}).get("path", "~/code/{repo}-worktrees/{item}")
-    path = os.path.abspath(os.path.expanduser(template.format(repo=slug, item=item)))
-    branch = branch or f"pantheon/{item.lower()}"
-    if os.path.exists(path):
-        raise Failure(f"{path} already exists")
-    result = subprocess.run(
-        ("git", "worktree", "add", "-b", branch, path, base or "HEAD"), capture_output=True, text=True
-    )
-    if result.returncode:
-        raise Failure(f"git worktree add failed: {result.stderr.strip()}")
+    path = worktrees.path_for(slug, item)
+    branch = branch or worktrees.branch_for(item)
+    worktrees.create(os.getcwd(), path, branch, base, merges)
     return path, branch
 
 
@@ -245,22 +326,104 @@ def human_only(command):
 
 
 def cmd_approve(args):
-    human_only("approve")
     slug, item = resolve(args.item, args.repo)
+    role, record = acting(args)
+    if args.orchestrator or args.cast_rule:
+        if record:
+            raise Failure("approving a plan and its cast rule is the human's")
+        return approve_mandate(args, slug, item)
+    if role not in ("human", "orchestrator"):
+        raise Failure("approve is the human's, or an orchestrator's inside its mandate")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        if not board.has_description(header, history):
+            raise Failure(
+                f"{slug}/{item} has no description: the human or the orchestrator writes the task "
+                f"first with `note {slug}/{item} --file TAREA.md`"
+            )
         try:
-            cast = agents.complete_cast(board.flow_of(header), agents.parse_cast(args.cast or []))
-        except ValueError as e:
+            given = agents.parse_cast(args.cast or [])
+            mandate = orchestrator.mandate_of(slug, header)
+            if record:
+                mandate = orchestrator.require(slug, header, record)
+            if mandate and (record or not given):
+                cast = orchestrator.item_cast(mandate, header, history)
+                if given and not orchestrator.same_cast(given, cast):
+                    raise orchestrator.Refused(
+                        f"the cast rule gives {agents.format_cast(cast)}; {agents.format_cast(given)} is outside it"
+                    )
+            else:
+                cast = agents.complete_cast(board.flow_of(header), given)
+        except (PermissionError, ValueError) as e:
             raise Failure(e) from e
         header["cast"] = agents.format_cast(cast)
         header["approved"] = board.now_stamp()
         header["approval"] = secrets.token_hex(4)
-        header, history = board.apply_note(header, history, "human", f"Approved for dispatch. Cast: {header['cast']}")
+        header, history = board.apply_note(
+            header,
+            history,
+            role,
+            f"Approved for dispatch. Cast: {header['cast']}",
+            agent=record["agent"] if record else None,
+            session_id=record["id"] if record else None,
+        )
         store.write(slug, item, header, history)
+    if record:
+        step = f"el paso {header.get('step')} de {header.get('plan')}" if header.get("plan") else item
+        orchestrator.alert(
+            slug, item, record, f"{step} sin aprobar", "sus dependencias están terminadas y tiene su descripción",
+            f"aprobarlo con el reparto de la regla ({header['cast']})",
+        )
     print(f"approved {slug}/{item}: {header['cast']}")
     if args.dispatch:
         return dispatch_one(slug, item, False)
+    return 0
+
+
+def approve_mandate(args, slug, item):
+    """The human approves a plan with its orchestrator, its cast rule and the base its steps start from."""
+    if not (args.orchestrator and args.cast_rule):
+        raise Failure("a mandate needs both --orchestrator agent:model and --cast-rule RULE")
+    if args.cast or args.dispatch:
+        raise Failure("--cast and --dispatch approve an item; a mandate approves a plan")
+    with store.locked(slug):
+        header, history = read_existing(slug, item)
+        if header.get("kind") != "plan":
+            raise Failure(f"{item} is not a plan: --orchestrator and --cast-rule approve a plan")
+        if header.get("plan_version", "0") == "0":
+            raise Failure("the plan has no text yet; write it with `plan`")
+        try:
+            steps = plans.parse_steps(store.read_plan(slug, item))
+            agent, model = orchestrator.parse_member(args.orchestrator, "--orchestrator")
+            agents.definition(agent)
+            rule = orchestrator.validate_rule(orchestrator.parse_rule(args.cast_rule))
+            orchestrator.check_steps(rule, steps)
+        except (OSError, ValueError) as e:
+            raise Failure(e) from e
+        checkout = store.main_checkout(slug) or os.getcwd()
+        base = store.git(checkout, "rev-parse", "--verify", f"{args.base or 'HEAD'}^{{commit}}")
+        if not base:
+            raise Failure(f"no commit {args.base or 'HEAD'} in {checkout}")
+        header.update(
+            orchestrator=f"{agent}:{model}",
+            cast_rule=orchestrator.format_rule(rule),
+            base=base,
+            steps=plans.format_steps(steps),
+            difficulties=plans.format_difficulties(steps),
+            approved_version=header["plan_version"],
+            next="human",
+            verdict="APPROVED",
+            reason="",
+        )
+        header, history = board.apply_note(
+            header,
+            history,
+            "human",
+            f"Plan approved with mandate. v{header['plan_version']} · orchestrator {header['orchestrator']} · "
+            f"cast rule: {header['cast_rule']} · base {base}",
+        )
+        store.write(slug, item, header, history)
+    print(f"approved plan {slug}/{item} v{header['plan_version']}: orchestrator {header['orchestrator']}")
     return 0
 
 
@@ -346,7 +509,9 @@ def cmd_plan(args):
                 session_id=record["id"] if record else None,
                 live_holder=sessions.holder_alive(header),
             )
-            header["steps"] = plans.format_steps(plans.parse_steps(text))
+            steps = plans.parse_steps(text)
+            header["steps"] = plans.format_steps(steps)
+            header["difficulties"] = plans.format_difficulties(steps)
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
         header["approved_version"] = ""
@@ -417,7 +582,11 @@ def cmd_post(args):
         refuse_attribution(slug, item, args.commit)
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        before = dict(header)
         try:
+            mandate = orchestrator.mandate_of(slug, header)
+            if role == "orchestrator":
+                orchestrator.require(slug, header, record)
             aliases = model_aliases()
             commit = args.commit
             if header.get("kind", "change") != "plan":
@@ -448,12 +617,18 @@ def cmd_post(args):
                 helpers=helper_models(args.helper, aliases),
                 aliases=aliases,
                 live_holder=sessions.holder_alive(header),
+                operator="orchestrator" if mandate else "human",
             )
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
         if args.mr:
             header["mr"] = args.mr
         store.write(slug, item, header, history)
+    if role == "orchestrator":
+        orchestrator.alert(
+            slug, item, record, f"el turno de {orchestrator.resume_role(before)}",
+            before.get("reason") or "me lo pasaron", f"devolver el turno a {header['next']}",
+        )
     if record:
         sessions.touch(record, repo=slug, item=item)
     print(f"turn {header['turn']}: next {header['next']}" + (f" ({header['reason']})" if header["reason"] else ""))
@@ -464,6 +639,11 @@ def available(header, role, after_turn, record, history=""):
     """Whether the turn is `role`'s past `after_turn` and no other live session holds it."""
     if not board.ready(header, role, after_turn):
         return False
+    if record and role == "orchestrator":
+        try:
+            orchestrator.require(header.get("repo", ""), header, record)
+        except PermissionError:
+            return False
     if record and role in board.CHECKERS:
         try:
             board.check_model(header, history, role, record.get("model"), model_aliases())
@@ -491,6 +671,8 @@ def cmd_note(args):
     slug, item = resolve(args.item, args.repo)
     text = text_of(args)
     role, record = identity(args)
+    if args.key and role != "human":
+        raise Failure(f"a {args.key} note is the human's")
     with store.locked(slug):
         header, history = read_existing(slug, item)
         try:
@@ -501,6 +683,7 @@ def cmd_note(args):
                 text,
                 agent=record["agent"] if record else None,
                 session_id=record["id"] if record else None,
+                key=args.key,
             )
         except ValueError as e:
             raise Failure(e) from e
@@ -538,6 +721,16 @@ def holders(slugs, roles):
     }
 
 
+def steps_to_open(slug, header, record, found):
+    """The ready steps of a plan whose mandate names `record` (any mandate plan without a session)."""
+    if header.get("kind") != "plan" or not orchestrator.mandate_of(slug, header):
+        return []
+    if record and not orchestrator.named(header, record):
+        return []
+    pairs = [(name, h) for s, name, h, _ in found if s == slug]
+    return [step for step, _, _, state, _ in plans.step_states(header, pairs) if state == "ready"]
+
+
 def cmd_inbox(args):
     role, record = identity(args, required=False)
     beat = Beat(record)
@@ -547,15 +740,20 @@ def cmd_inbox(args):
     while True:
         slugs = scope(args)
         current = holders(slugs, handed) if handed else {}
+        found = store.items(slugs)
         pending = [
             (slug, name, header, history)
-            for slug, name, header, history in store.items(slugs)
+            for slug, name, header, history in found
             if available(header, role, -1, record, history)
             or (f"{slug}/{name}" in current and already.get(f"{slug}/{name}") != current[f"{slug}/{name}"])
+            or (role == "orchestrator" and steps_to_open(slug, header, record, found))
         ]
         if pending:
             for slug, name, header, history in pending:
                 print(f"===== {slug}/{name} =====")
+                ready_steps = steps_to_open(slug, header, record, found) if role == "orchestrator" else []
+                if ready_steps:
+                    print(f"steps ready to open: {', '.join(map(str, ready_steps))}")
                 print_item(slug, header, board.last_post(history))
                 print()
             return 0
@@ -753,7 +951,19 @@ def short(text, width):
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def delivered_cell(header, history):
+    if header.get("mr"):
+        return mr_cell(header)
+    return "delivery" if board.keyed_notes(history, "delivery") else ""
+
+
 def cmd_list(args):
+    shown = [
+        (slug, name, h, history)
+        for slug, name, h, history in store.items(scope(args), warn=True)
+        if not args.role or h.get("next") == args.role
+    ]
+    hidden = [] if args.all else [(slug, name) for slug, name, h, _ in shown if plans.finished(h)]
     rows = [
         (
             f"{slug}/{name}",
@@ -762,15 +972,146 @@ def cmd_list(args):
             h.get("next", ""),
             holder_cell(h),
             h.get("verdict", ""),
-            mr_cell(h),
+            delivered_cell(h, history),
             plan_cell(h),
             h.get("updated", ""),
         )
-        for slug, name, h, _ in store.items(scope(args), warn=True)
-        if not args.role or h.get("next") == args.role
+        for slug, name, h, history in shown
+        if (slug, name) not in hidden
     ]
     table(("ITEM", "TITLE", "TURN", "NEXT", "HOLDER", "VERDICT", "MR", "PLAN", "UPDATED"), rows)
+    if hidden:
+        print(f"{len(hidden)} finished item(s) hidden; list --all shows them")
     return 0
+
+
+def cmd_status(args):
+    slug, name = resolve(args.plan, args.repo)
+    header, _ = read_existing(slug, name)
+    if header.get("kind") != "plan":
+        raise Failure(f"{args.plan} is not a plan")
+    items = [(n, h, hi) for _, n, h, hi in store.items([slug])]
+    print("\n".join(dashboard.report(slug, name, header, items)))
+    return 0
+
+
+def mandate_action(args, action):
+    """Run one action of the mandate on an item: the orchestrator's session, the lock, and its alert."""
+    slug, item = resolve(args.item, args.repo)
+    role, record = identity(args)
+    if role != "orchestrator":
+        raise Failure(f"{args.command} is an action of the orchestrator's mandate")
+    with store.locked(slug):
+        header, history = read_existing(slug, item)
+        try:
+            plan_header = orchestrator.require(slug, header, record)
+            header, alert, refused = action(plan_header, header, history)
+        except (PermissionError, ValueError) as e:
+            raise Failure(e) from e
+        store.write(slug, item, header, history)
+    orchestrator.alert(slug, item, record, *alert)
+    if refused:
+        raise Failure(refused)
+    print(f"{slug}/{item}: next {header['next']}" + (f" ({header['reason']})" if header.get("reason") else ""))
+    return 0
+
+
+def cmd_relaunch(args):
+    def relaunch(plan_header, header, history):
+        if not header.get("approved"):
+            raise ValueError(f"{header['item']} is not approved; approve it first")
+        if header.get("next") == "human":
+            raise ValueError(f"{header['item']} waits on the human")
+        if sessions.holder_alive(header):
+            raise ValueError(f"{header['item']} is held by session {header['holder']}")
+        reason = header.get("reason") or "el agente no estaba trabajando"
+        role = orchestrator.resume_role(header) if header.get("next") == "orchestrator" else header["next"]
+        agent = agents.parse_cast(header.get("cast", "")).get(role, ("?", ""))
+        orchestrator.reopen(header, role)
+        return header, (f"el turno de {role}", reason, f"relanzar a {role} con {':'.join(agent)}"), None
+
+    return mandate_action(args, relaunch)
+
+
+def cmd_extra_round(args):
+    def extra_round(plan_header, header, history):
+        if header.get("extra_round"):
+            orchestrator.to_human(header, "el orquestador ya dio su ronda extra")
+            return (
+                header,
+                ("una segunda ronda extra", "solo hay una por paso", "rechazarla y pasar el turno al humano"),
+                "only one extra round per step: the item goes to the human",
+            )
+        reason = header.get("reason") or "el paso necesita otra ronda"
+        header["max_rounds"] = str(int(header.get("max_rounds", "3")) + 1)
+        header["extra_round"] = "1"
+        if header.get("next") == "orchestrator":
+            orchestrator.reopen(header, orchestrator.resume_role(header))
+        return header, (f"la ronda {header.get('round', '1')}", reason, f"dar una ronda extra (máximo {header['max_rounds']})"), None
+
+    return mandate_action(args, extra_round)
+
+
+def cmd_escalate(args):
+    def escalate(plan_header, header, history):
+        if header.get("next") != "orchestrator":
+            raise ValueError("the coder moves up a level when the turn failed and came to the orchestrator")
+        rule = orchestrator.parse_rule(plan_header["cast_rule"])
+        level = orchestrator.item_level(header)
+        above = orchestrator.level_above(rule, level)
+        reason = header.get("reason") or "el turno falló"
+        if not above:
+            orchestrator.to_human(header, f"el coder ya está en el escalón más alto de la regla ({level})")
+            return (
+                header,
+                (f"el coder de {level}", reason, "no hay escalón más alto: pasar el turno al humano"),
+                f"{level} is the top level of the cast rule: the item goes to the human",
+            )
+        header["level"] = above
+        cast = orchestrator.item_cast(plan_header, header, history)
+        header["cast"] = agents.format_cast(cast)
+        orchestrator.reopen(header, board.flow_of(header)[0])
+        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']}"), None
+
+    return mandate_action(args, escalate)
+
+
+def cmd_batch(args):
+    slug, name = resolve(args.plan, args.repo)
+    role, record = acting(args)
+    header, _ = read_existing(slug, name)
+    if header.get("kind") != "plan":
+        raise Failure(f"{args.plan} is not a plan")
+    if record:
+        try:
+            orchestrator.require(slug, header, record)
+        except PermissionError as e:
+            raise Failure(e) from e
+    elif role != "human":
+        raise Failure("a batch is run by the orchestrator or the human")
+    pairs = [(n, h) for _, n, h, _ in store.items([slug])]
+    opened = plans.step_items(name, pairs)
+    if args.item:
+        chosen = [(n, h) for n, h in pairs if n in args.item]
+        missing = sorted(set(args.item) - {n for n, _ in chosen})
+        if missing:
+            raise Failure(f"no item {', '.join(missing)}")
+    else:
+        chosen = [opened[step] for step in sorted(opened) if plans.finished(opened[step][1])]
+    branches = [(n, h["branch"]) for n, h in chosen if h.get("branch")]
+    if not branches:
+        raise Failure("no branches to test: no finished step yet, or name them with --item")
+    source = store.main_checkout(slug) or os.getcwd()
+    passed, text = batch.run(source, header.get("base", ""), branches, args.checks or [])
+    with store.locked(slug):
+        current, history = read_existing(slug, name)
+        current, history = board.apply_note(
+            current, history, role, text,
+            agent=record["agent"] if record else None, session_id=record["id"] if record else None, key="batch",
+        )
+        store.write(slug, name, current, history)
+    print(text)
+    return 0 if passed else 1
 
 
 def cmd_show(args):
@@ -852,8 +1193,12 @@ def parser():
     init.add_argument("--max-rounds", type=int, default=3)
     init.add_argument("--plan")
     init.add_argument("--step", type=int)
-    init.add_argument("--new-worktree", action="store_true", help="create the worktree at [worktrees] path of the config")
-    init.add_argument("--base", help="with --new-worktree: the commit to branch from (default HEAD)")
+    init.add_argument("--session", help="an orchestrator opening a step of its plan (or PANTHEON_SESSION)")
+    init.add_argument(
+        "--new-worktree", action="store_true",
+        help="create the worktree at [worktrees] path of the config (a step of a plan with a mandate always does)",
+    )
+    init.add_argument("--base", help="the commit the new worktree branches from (default: the plan's base, or HEAD)")
     init.add_argument("--ignore-needs", action="store_true", help="open a step before the steps it needs are done")
     init.add_argument("--flow", help="roles in order, e.g. coder,reviewer (default: coder,reviewer,qa; plans planner,reviewer)")
     init.set_defaults(run=cmd_init)
@@ -896,7 +1241,7 @@ def parser():
 
     listing = commands.add_parser("list", parents=[common], help="every item's turn without waiting")
     listing.add_argument("--role", choices=board.ROLES)
-    listing.add_argument("--all", action="store_true", help="every repo")
+    listing.add_argument("--all", action="store_true", help="every repo, and the finished items it hides otherwise")
     listing.set_defaults(run=cmd_list)
 
     ready = commands.add_parser("ready", parents=[common], help="the steps of each approved plan and which can start")
@@ -921,13 +1266,45 @@ def parser():
     note.add_argument("item")
     note.add_argument("-m", "--message")
     note.add_argument("--file")
+    note.add_argument("--key", choices=("delivery",), help="the human records the delivery of a finished item")
     note.set_defaults(run=cmd_note)
 
-    approve = commands.add_parser("approve", parents=[common], help="the human approves an item for dispatch, with its cast")
+    approve = commands.add_parser(
+        "approve", parents=[common],
+        help="approve an item for dispatch with its cast, or a plan with its orchestrator and cast rule",
+    )
     approve.add_argument("item")
-    approve.add_argument("--cast", action="append", metavar="ROLE=AGENT[:MODEL]", help="repeat per role; defaults come from [defaults.cast]")
+    approve.add_argument("--session", help="an orchestrator approving a step of its plan (or PANTHEON_SESSION)")
+    approve.add_argument("--cast", action="append", metavar="ROLE=AGENT[:MODEL]", help="repeat per role; defaults come from [defaults.cast] or the plan's cast rule")
     approve.add_argument("--dispatch", action="store_true", help="launch the current turn right away")
+    approve.add_argument("--orchestrator", metavar="AGENT:MODEL", help="a plan: the orchestrator its mandate names")
+    approve.add_argument(
+        "--cast-rule", metavar="RULE",
+        help="a plan: 'baja=a:m media=a:m alta=a:m muy-alta=a:m checkers=a:m,a:m'",
+    )
+    approve.add_argument("--base", help="a plan: the commit its steps start from (default HEAD of the main checkout)")
     approve.set_defaults(run=cmd_approve)
+
+    status = commands.add_parser("status", parents=[common], help="a plan's dashboard: steps, cast, rounds, verdicts, alerts, tokens")
+    status.add_argument("plan")
+    status.set_defaults(run=cmd_status)
+
+    mandate = argparse.ArgumentParser(add_help=False)
+    mandate.add_argument("item")
+    mandate.add_argument("--session", help="the orchestrator's session (or PANTHEON_SESSION)")
+    relaunch = commands.add_parser("relaunch", parents=[common, mandate], help="orchestrator: launch the turn's agent again")
+    relaunch.set_defaults(run=cmd_relaunch)
+    extra = commands.add_parser("extra-round", parents=[common, mandate], help="orchestrator: one extra round per step")
+    extra.set_defaults(run=cmd_extra_round)
+    escalate = commands.add_parser("escalate", parents=[common, mandate], help="orchestrator: move the coder one level up the rule")
+    escalate.set_defaults(run=cmd_escalate)
+
+    tanda = commands.add_parser("batch", parents=[common], help="test the branches of a batch together in a temporary clone")
+    tanda.add_argument("plan")
+    tanda.add_argument("--session", help="the orchestrator's session (or PANTHEON_SESSION)")
+    tanda.add_argument("--item", action="append", help="an item to include; default: the finished steps")
+    tanda.add_argument("--run", action="append", dest="checks", metavar="COMMAND", help="a check command, repeatable")
+    tanda.set_defaults(run=cmd_batch)
 
     revoke = commands.add_parser("revoke", parents=[common], help="withdraw an item's dispatch approval")
     revoke.add_argument("item")
@@ -945,7 +1322,7 @@ def parser():
     watcher.add_argument("--install", action="store_true", help="write the systemd user unit with this PATH and enable it")
     watcher.set_defaults(run=cmd_elios)
 
-    alerts = commands.add_parser("alerts", parents=[common], help="what Elios did and why: its `alert` notes")
+    alerts = commands.add_parser("alerts", parents=[common], help="what Elios and the orchestrator did and why: their `alert` notes")
     alerts.add_argument("item", nargs="?", help="one item; default: every item in scope")
     alerts.add_argument("--all", action="store_true", help="every repo")
     alerts.set_defaults(run=cmd_alerts)

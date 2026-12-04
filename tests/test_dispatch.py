@@ -77,7 +77,7 @@ enabled = false
 launch = ["true"]
 """
             )
-        self.ok(self.alpha, "init", "A-1", "--new-worktree")
+        self.opened(self.alpha, "A-1", "--new-worktree")
         self.worktree = store.read("alpha", "A-1")[0]["worktree"]
 
     def settle(self, item="A-1", turn=None, timeout=15):
@@ -189,7 +189,7 @@ class Dispatch(DispatchEnv):
         self.assertFalse(os.path.exists(self.record))
 
     def test_a_plan_runs_in_the_main_checkout_of_its_repo(self):
-        self.ok(self.alpha, "init", "P-1", "--kind", "plan", "--title", "Plan")
+        self.opened(self.alpha, "P-1", "--kind", "plan", "--title", "Plan")
         self.assertEqual(store.read("alpha", "P-1")[0].get("worktree", ""), "")
         self.ok(self.alpha, "approve", "P-1", "--cast", "planner=fake:m1", "--cast", "reviewer=fake2:m2")
         header = store.read("alpha", "P-1")[0]
