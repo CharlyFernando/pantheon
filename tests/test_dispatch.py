@@ -351,12 +351,16 @@ class RolePermissions(DispatchEnv):
             return real(record, **changes)
 
         with mock.patch.object(sessions, "touch", failing):
-            with self.assertRaises(OSError):
+            with self.assertRaises(dispatch.Unsettled):
                 dispatch.run("alpha", "A-1")
         self.assertEqual(len(launched), 1)
         self.assertFalse(sessions.pid_running(launched[0]))
         self.assertFalse(sessions.group_alive(launched[0]))
-        self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+        header = store.read("alpha", "A-1")[0]
+        dead = sessions.load(header["holder"])
+        self.assertEqual((dead["state"], dead["uncertain"], dead["launching"]), ("died", True, ""))
+        self.assertFalse(sessions.holder_alive(header))
+        self.assertIsNone(dispatch.running_attempt("alpha", "A-1"))
 
     def test_a_left_session_whose_process_still_runs_blocks_a_launch_and_leave_stops_it(self):
         self.approve()

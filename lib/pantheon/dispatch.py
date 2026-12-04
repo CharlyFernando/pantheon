@@ -43,6 +43,10 @@ class Stuck(Refused):
     """A launched process could not be confirmed gone; the item stays held."""
 
 
+class Unsettled(Refused):
+    """The launch failed after the process started and was stopped; the dead session keeps the item for Elios."""
+
+
 class Unavailable(Refused):
     """The agent of the turn is out of balance or quota; nothing is launched to it."""
 
@@ -231,7 +235,7 @@ def run(slug, item, dry_run=False):
         raise Refused(str(e)) from e
     try:
         return start(slug, item, role, agent, model, spec, header, record, template, worktree, harness, resumes, retry)
-    except Stuck:
+    except (Stuck, Unsettled):
         raise
     except BaseException:
         permissions.remove_settings(record["id"])
@@ -256,7 +260,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             log.write(f"\n===== {sessions.stamp()} {board.signature(role, agent, record['id'])} on {slug}/{item}\n")
             log.write(f"$ {agents.describe(command)}\n")
             log.flush()
-            sessions.touch(
+            record = sessions.touch(
                 record,
                 launching=sessions.stamp(),
                 launched=sessions.stamp(),
@@ -289,18 +293,21 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             launched_turn=header.get("turn", "0"),
             harness_session=harness,
             launching="",
+            launched=sessions.stamp(),
         )
     except BaseException as e:
         if not sessions.stop_group(process.pid, process=process):
             remember_stuck(record, process, log_path, header, offset, attempt)
             raise Stuck(f"could not stop the process group {process.pid} of {agent} after {e}; {slug}/{item} stays held") from e
         process.wait()
+        cause = f"el lanzamiento no pudo guardar su pid ({e}); el grupo {process.pid} se detuvo"
         sessions.close(
             {**(sessions.load(record["id"]) or record), "pid": process.pid, "log": log_path,
-             "log_offset": offset, "attempt": attempt, "launched_turn": header.get("turn", "0"), "launching": ""},
+             "log_offset": offset, "attempt": attempt, "launched_turn": header.get("turn", "0"), "launching": "",
+             "uncertain": True, "cause": cause},
             "died",
         )
-        raise
+        raise Unsettled(f"{cause}; {slug}/{item} stays with the dead session for Elios to relaunch") from e
     verb = "resumed" if resumes else "launched"
     return f"{verb} {board.signature(role, agent, record['id'])} on {slug}/{item} (pid {process.pid}, log {log_path})"
 

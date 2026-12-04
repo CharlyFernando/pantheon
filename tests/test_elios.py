@@ -136,10 +136,15 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
             runs = [line.split() for line in source]
         self.assertEqual([r[3] for r in runs], ["coder", "reviewer", "coder", "reviewer", "qa"])
         self.assertEqual([r[0] for r in runs], ["launch", "launch", "resume", "resume", "launch"])
-        self.assertEqual(self.told(), ["alpha/A-1: your turn\tPASSED · turn 5"])
+        self.assertEqual(self.turns(), ["alpha/A-1: your turn\tPASSED · turn 5"])
+        self.assertEqual(len(self.notes("alert")), 6, "five launches and the turn handed to the human")
+        self.assertEqual(len([line for line in self.told() if "launched" in line]), 5)
         watcher.tick()
         elios.Elios().tick()
-        self.assertEqual(len(self.told()), 1, "a notice is sent once, also after a restart")
+        self.assertEqual(len(self.turns()), 1, "a notice is sent once, also after a restart")
+
+    def turns(self):
+        return [line for line in self.told() if "your turn" in line]
 
     def live(self):
         return [r for r in sessions.every() if r.get("state") == "active" and r.get("pid") and sessions.running(r)]
@@ -177,11 +182,11 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertNotIn("nueva ronda", self.extras()[1]["prompt"])
         self.assertEqual(sorted(s["role"] for s in sessions.every()), ["coder", "reviewer"], "the retry reused the coder session")
         self.assertEqual(len(self.notes("crash")), 1)
-        alerts = self.notes("alert")
+        alerts = [a for a in self.notes("alert") if "el intento" in a[2]]
         self.assertEqual(len(alerts), 1)
         self.assertRegex(alerts[0][2], r"^falló el intento 1 de coder con fake .* porque .*; decidí relanzarlo una vez; sigo$")
-        self.assertEqual(len(self.told()), 1)
-        self.assertIn("coder died, retrying", self.told()[0])
+        self.assertEqual(len([line for line in self.told() if "launched coder" in line]), 1, "the retry is not a new launch")
+        self.assertEqual(len([line for line in self.told() if "coder died, retrying" in line]), 1)
         self.assertIn("falló el intento 1", self.ok(self.alpha, "alerts"))
 
     def test_a_second_crash_hands_the_turn_to_the_human_and_nothing_launches_again(self):
@@ -200,10 +205,10 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         elios.Elios().tick()
         self.assertEqual(len(sessions.every()), 2)
         self.assertEqual(len(self.notes("crash")), 2)
-        self.assertEqual(len(self.notes("alert")), 2)
-        self.assertEqual(len(self.told()), 2, self.told())
-        self.assertIn("coder died again", self.told()[1])
-        self.assertFalse([line for line in self.told() if "your turn" in line], "the alert already told the human")
+        self.assertEqual(len([a for a in self.notes("alert") if "el intento" in a[2]]), 2)
+        self.assertEqual(len(self.told()), 3, self.told())
+        self.assertIn("coder died again", self.told()[2])
+        self.assertEqual(self.turns(), [], "the alert already told the human")
 
     def test_an_agent_launched_by_hand_that_crashed_gets_the_same_single_retry(self):
         elios.Elios().tick()
@@ -352,6 +357,96 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertIn("sin gastar el reintento", self.notes("alert")[0][2])
         self.assertEqual(self.header()["next"], "coder")
 
+    def test_a_resumed_attempt_gets_its_own_clock_after_a_long_first_one(self):
+        patched = mock.patch.dict(os.environ, {"FAKE_CRASH": "1"})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.approve()
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        first = sessions.every()[0]["id"]
+        past = sessions.stamp(sessions.utcnow() - datetime.timedelta(hours=3))
+        sessions.save({**sessions.load(first), "started": past, "launched": past})
+        watcher.tick()
+        resumed = sessions.load(first)
+        self.assertEqual(resumed.get("cause", ""), "", "not cut for the time of the attempt before")
+        self.assertLess((sessions.utcnow() - sessions.parse_stamp(resumed["launched"])).total_seconds(), 60)
+        self.wait_children()
+        watcher.tick()
+        self.assertEqual(self.header()["next"], "reviewer")
+
+    def test_a_launch_stopped_after_a_failed_pid_save_is_relaunched_without_spending_the_retry(self):
+        self.approve("slow:m1")
+        real = sessions.touch
+
+        def failing(record, **changes):
+            if changes.get("pid"):
+                raise OSError("disk full")
+            return real(record, **changes)
+
+        with mock.patch.object(sessions, "touch", failing):
+            with self.assertRaises(dispatch.Unsettled):
+                dispatch.run("alpha", "A-1")
+        dead = sessions.load(self.header()["holder"])
+        self.assertEqual((dead["state"], dead["uncertain"]), ("died", True))
+        self.assertEqual(self.live(), [])
+        watcher = elios.Elios()
+        watcher.tick()
+        later = [r for r in sessions.every() if r["id"] != dead["id"]]
+        self.assertEqual([r["id"] for r in self.live()], [r["id"] for r in later])
+        self.assertEqual(watcher.state["retried"], {})
+        self.assertEqual(watcher.state["recovering"], {})
+        self.assertIn("no pudo guardar su pid", self.notes("alert")[0][2])
+        self.assertEqual(self.header()["next"], "coder")
+
+    def test_a_restart_between_freeing_the_item_and_deciding_completes_the_recovery(self):
+        self.approve("crash:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        with mock.patch.object(elios.Elios, "after_death", side_effect=RuntimeError("killed")):
+            watcher.tick()
+        self.assertEqual(self.header()["holder"], "")
+        self.assertEqual(len(sessions.every()), 1)
+        restarted = elios.Elios()
+        self.assertIn("alpha/A-1", restarted.state["recovering"])
+        restarted.tick()
+        self.assertEqual(len(sessions.every()), 2, "the first death still gets its retry")
+        self.assertEqual(len(self.notes("crash")), 1)
+        self.wait_children()
+        with mock.patch.object(elios.Elios, "after_death", side_effect=RuntimeError("killed")):
+            restarted.tick()
+        self.assertEqual(self.header()["next"], "coder")
+        again = elios.Elios()
+        again.tick()
+        header = self.header()
+        self.assertEqual((header["next"], header["holder"]), ("human", ""))
+        self.assertIn("cayó dos veces", header["reason"])
+        self.assertEqual((len(sessions.every()), len(self.notes("crash"))), (2, 2))
+        self.assertEqual(again.state["recovering"], {})
+        again.tick()
+        self.assertEqual(len(sessions.every()), 2)
+
+    def test_launches_and_notices_leave_alert_notes_and_alerts_lists_them(self):
+        elios.Elios().tick()
+        self.approve()
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        notes = self.notes("alert")
+        self.assertEqual(len(notes), 1)
+        self.assertRegex(notes[0][2], r"^falló esperar el turno de coder porque .*; decidí lanzar al agente: .*; sigo$")
+        self.assertIn("launched coder", self.told()[0])
+        watcher.tick()
+        for _ in range(3):
+            self.wait_children()
+            watcher.tick()
+        self.assertEqual(self.header()["verdict"], "PASSED")
+        listing = self.ok(self.alpha, "alerts")
+        self.assertIn("avisarte", listing)
+        self.assertIn("alpha/A-1", listing)
+
     def test_a_long_turn_keeps_its_lease_while_its_process_runs(self):
         self.approve("slow:m1")
         watcher = elios.Elios()
@@ -361,7 +456,8 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertEqual(sessions.holder_alive(self.header()), "")
         elios.Elios().tick()
         self.assertEqual(sessions.holder_alive(self.header()), holder)
-        self.assertEqual((len(sessions.every()), self.told()), (1, []))
+        self.assertEqual(len(sessions.every()), 1)
+        self.assertEqual([line for line in self.told() if "launched" not in line], [])
 
     def test_an_expired_lease_is_freed_told_once_and_not_launched_over(self):
         self.approve()
@@ -519,8 +615,8 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertEqual((header["next"], header["holder"]), ("human", ""))
         self.assertIn("sin saldo o cuota", header["reason"])
         self.assertEqual((len(sessions.every()), watcher.state["retried"]), (1, {}))
-        self.assertIn("no disponible", self.notes("alert")[0][2])
-        self.assertEqual(len(self.told()), 1)
+        self.assertTrue([a for a in self.notes("alert") if "no disponible" in a[2]])
+        self.assertEqual(len(self.told()), 2, "the launch and the warning")
         self.assertIn(os.path.join(self.home, "agents-state.json"), [agents.state_path()])
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.config), "agents-state.json")))
 
@@ -529,7 +625,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         watcher.tick()
         self.assertEqual([r["item"] for r in sessions.every()], ["A-1"], "nothing is launched to it")
         self.assertEqual(len(self.notes("alert", "A-2")), 1, "the wait is told once")
-        self.assertEqual(len(self.told()), 2)
+        self.assertEqual(len(self.told()), 3)
         self.assertIn("is unavailable", self.cli(self.alpha, "dispatch", "A-2").stderr)
         self.assertEqual(self.header("A-2")["next"], "coder")
 

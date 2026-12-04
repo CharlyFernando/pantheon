@@ -74,7 +74,7 @@ DEFAULTS = {
     "notify_only": [],
 }
 REQUIRED_STATE = ("tried", "told", "ready")
-OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns")
+OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns", "recovering")
 BY_HUMAN = re.compile(r"^## turn \d+ · human → ")
 
 
@@ -280,6 +280,7 @@ class Elios:
         self.saved = None if saved is None else json.dumps(self.state, sort_keys=True)
         self.errors = {}
         self.stuck = set()
+        self.silent = set()
 
     def save(self):
         text = json.dumps(self.state, sort_keys=True)
@@ -307,6 +308,7 @@ class Elios:
         notify_only = settings()["notify_only"]
         self.guarded("overdue attempts", self.cut_overdue)
         self.guarded("uncertain launches", self.settle_uncertain_launches)
+        self.guarded("unfinished recoveries", self.finish_recoveries)
         self.guarded("unavailable agents", self.review_agents)
         for slug, name, header, _ in store.items(store.repos()):
             if header.get("holder"):
@@ -352,11 +354,13 @@ class Elios:
             died = bool(record and record.get("mode") == "headless" and record.get("state") == "died")
             if current.get("approved"):
                 self.state["tried"][ref] = attempt_of(current)
-                self.save()
+            if died:
+                self.state["recovering"][ref] = {"session": holder}
+            self.save()
             current["holder"] = ""
             store.write(slug, name, current, history)
         if died:
-            self.after_death(slug, name, current, record)
+            self.finish_death(slug, name, current, record)
         else:
             role = current.get("next", "")
             self.alert(
@@ -368,6 +372,29 @@ class Elios:
                 title=f"{ref}: {role} lease expired",
             )
 
+    def finish_death(self, slug, name, header, record):
+        """Decide what follows a death; the journal entry stays until it is done, so a restart completes it."""
+        ref = f"{slug}/{name}"
+        self.state["recovering"].setdefault(ref, {"session": record["id"]})
+        self.after_death(slug, name, header, record)
+        self.state["recovering"].pop(ref, None)
+        self.save()
+
+    def finish_recoveries(self):
+        """Complete the deaths that a previous Elios freed but did not finish deciding."""
+        for ref, journal in list(self.state["recovering"].items()):
+            slug, _, name = ref.partition("/")
+            try:
+                header, _ = store.read(slug, name)
+            except (OSError, ValueError):
+                header = None
+            record = sessions.load(journal.get("session", ""))
+            if header is None or header.get("holder") or not record or record.get("state") != "died":
+                del self.state["recovering"][ref]
+                self.save()
+                continue
+            self.guarded(f"recovery of {ref}", self.finish_death, slug, name, header, record)
+
     def after_death(self, slug, name, header, record):
         """A launched attempt ended without posting: report it, then retry once, hand over, or mark the agent."""
         ref = f"{slug}/{name}"
@@ -375,7 +402,9 @@ class Elios:
         agent = record.get("agent", "")
         cause = record.get("cause") or "el proceso terminó sin postear"
         text = agents.read_log(record.get("log"), record.get("log_offset", 0))
-        self.note(slug, name, crash_report(record, cause, text), "crash")
+        signature = f"sesión {record['id']}, intento {record.get('attempt', 1)})"
+        if not any(signature in body for _, _, body in board.keyed_notes(store.read(slug, name)[1], "crash")):
+            self.note(slug, name, crash_report(record, cause, text), "crash")
         failed = f"el intento {record.get('attempt', 1)} de {role} con {agent} ({record['id']})"
         warning = agents.detect_billing(agent, text)
         if warning:
@@ -395,11 +424,16 @@ class Elios:
             self.alert(slug, name, failed, cause, "dejar el ítem libre: ya no está aprobado")
             return
         attempt = attempt_of(header)
-        book = self.state["uncertain"] if record.get("uncertain") else self.state["retried"]
-        spent = book.get(ref) == attempt
-        book[ref] = attempt
+        journal = self.state["recovering"].setdefault(ref, {"session": record["id"]})
+        if "spent" in journal:
+            spent = journal["spent"]
+        else:
+            book = self.state["uncertain"] if record.get("uncertain") else self.state["retried"]
+            spent = journal["spent"] = book.get(ref) == attempt
+            book[ref] = attempt
         if not spent:
             self.state["tried"].pop(ref, None)
+            self.silent.add(ref)
         self.save()
         if spent:
             self.hand_to_human(slug, name, f"el intento de {role} cayó dos veces")
@@ -435,11 +469,11 @@ class Elios:
         except (OSError, ValueError) as e:
             log(f"could not write the {key} note of {slug}/{name}: {e}")
 
-    def alert(self, slug, name, failed, because, decided, title=None):
-        """Leave the `alert` note of an action of Elios and send the desktop notice."""
+    def alert(self, slug, name, failed, because, decided, title=None, body=None):
+        """Leave the `alert` note of an action of Elios and send the desktop notice (`body` replaces its text)."""
         text = f"falló {failed} porque {because}; decidí {decided}; sigo"
         self.note(slug, name, text, "alert")
-        notify(title or f"{slug}/{name}: alert", text)
+        notify(title or f"{slug}/{name}: alert", body or text)
 
     def cut_overdue(self):
         """Stop the launched attempts that run past `[sessions] max_turn_minutes`."""
@@ -503,7 +537,7 @@ class Elios:
             return
         try:
             message = dispatch.run(slug, name)
-        except dispatch.Busy:
+        except (dispatch.Busy, dispatch.Unsettled):
             return
         except dispatch.Unavailable as e:
             self.wait_for_agent(slug, name, header, e)
@@ -518,10 +552,29 @@ class Elios:
             return
         self.state["tried"][ref] = attempt_of(header)
         self.save()
-        if message.startswith(dispatch.MANUAL):
-            notify(f"{ref}: join as {header.get('next')}", message)
-        else:
+        role = header.get("next")
+        if ref in self.silent:
+            self.silent.discard(ref)
             log(message)
+        elif message.startswith(dispatch.MANUAL):
+            self.alert(
+                slug,
+                name,
+                f"lanzar {role}",
+                "su agente se une desde su propia interfaz",
+                "pedirte que lo unas a mano",
+                title=f"{ref}: join as {role}",
+                body=message,
+            )
+        else:
+            self.alert(
+                slug,
+                name,
+                f"esperar el turno de {role}",
+                "nadie lo tenía y el ítem está aprobado",
+                f"lanzar al agente: {message}",
+                title=f"{ref}: launched {role}",
+            )
 
     def wait_for_agent(self, slug, name, header, why):
         ref = f"{slug}/{name}"
@@ -551,7 +604,16 @@ class Elios:
             return
         agent, model = agents.parse_cast(header["cast"])[header["next"]]
         who = f"{agent}:{model}" if model else agent
-        notify(f"{ref}: {header['next']} turn", f"{who} is up; launch it with: pantheon dispatch {ref}")
+        slug, _, name = ref.partition("/")
+        self.alert(
+            slug,
+            name,
+            f"lanzar {header['next']}",
+            "este repo es solo de aviso (notify_only)",
+            f"avisarte que le toca a {who}",
+            title=f"{ref}: {header['next']} turn",
+            body=f"{who} is up; launch it with: pantheon dispatch {ref}",
+        )
 
     def review_agents(self):
         """Clear the agents that are back: a session of theirs ended well, or a probe answered."""
@@ -649,7 +711,16 @@ class Elios:
         if self.baseline or BY_HUMAN.match(board.last_post(history)):
             return
         why = [part for part in (header.get("verdict"), header.get("reason")) if part]
-        notify(f"{ref}: your turn", " · ".join(why + [header.get("title") or f"turn {turn}"]))
+        slug, _, name = ref.partition("/")
+        self.alert(
+            slug,
+            name,
+            "el avance automático del ítem",
+            f"el turno pasó al humano ({' · '.join(why) or 'sin motivo'})",
+            "avisarte",
+            title=f"{ref}: your turn",
+            body=" · ".join(why + [header.get("title") or f"turn {turn}"]),
+        )
 
     def tell_ready(self, ref, header, pairs):
         """Tell the human which steps of an approved plan became ready."""
@@ -666,7 +737,16 @@ class Elios:
             return
         shown = ", ".join(map(str, new[:STEPS_SHOWN]))
         more = f" and {len(new) - STEPS_SHOWN} more" if len(new) > STEPS_SHOWN else ""
-        notify(f"{ref}: steps ready", f"Step {shown}{more} can start; each one needs its item and your approval.")
+        slug, _, name = ref.partition("/")
+        self.alert(
+            slug,
+            name,
+            "el avance del plan",
+            f"los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y tu aprobación",
+            "avisarte",
+            title=f"{ref}: steps ready",
+            body=f"Step {shown}{more} can start; each one needs its item and your approval.",
+        )
 
 
 def serve(once=False, interval=None):
