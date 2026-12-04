@@ -636,6 +636,12 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         header = self.header()
         self.assertEqual((header["next"], header["holder"]), ("human", ""))
         self.assertIn("sin saldo o cuota", header["reason"])
+        last = sessions.every()[0]["history"][-1]
+        self.assertEqual(last["outcome"], "sin saldo o cuota")
+        report = self.notes("crash")[0][2]
+        self.assertIn("resultado: sin saldo o cuota", report)
+        self.assertNotIn("resultado: cayó", report)
+        self.assertIn("exceeded your current quota", report)
         self.assertEqual((len(sessions.every()), watcher.state["retried"]), (1, {}))
         self.assertTrue([a for a in self.notes("alert") if "no disponible" in a[2]])
         self.assertEqual(len(self.told()), 2, "the launch and the warning")

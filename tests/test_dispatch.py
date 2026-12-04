@@ -205,6 +205,22 @@ class Dispatch(DispatchEnv):
         self.assertIn("could not start ghost", failed.stderr)
         self.assertEqual(store.read("alpha", "A-1")[0]["holder"], "")
 
+    def test_a_failed_launch_closes_its_attempt_and_the_next_one_counts_on(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.ghost]\nlaunch = ["/nonexistent/agent", "{prompt}"]\n')
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=ghost:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        self.cli(self.alpha, "dispatch", "A-1")
+        entry = sessions.every()[0]["history"][0]
+        self.assertEqual((entry["outcome"], bool(entry["ended"])), ("no se pudo lanzar", True))
+        self.assertIn("could not start ghost", entry["cause"])
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=fake:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        self.ok(self.alpha, "dispatch", "A-1")
+        self.settle(turn=0)
+        history = sessions.turn_history("alpha", "A-1", "0")
+        self.assertEqual([attempt["number"] for _, attempt in history], [1, 2])
+        self.assertEqual(history[0][1]["outcome"], "no se pudo lanzar")
+        self.assertTrue(history[0][1]["ended"])
+
 
 class RolePermissions(DispatchEnv):
     def extras(self):

@@ -237,11 +237,11 @@ def run(slug, item, dry_run=False):
         return start(slug, item, role, agent, model, spec, header, record, template, worktree, harness, resumes, retry)
     except (Stuck, Unsettled):
         raise
-    except BaseException:
+    except BaseException as e:
         permissions.remove_settings(record["id"])
-        sessions.save(
-            {**(sessions.load(record["id"]) or record), "state": "left", "launching": "", "heartbeat": sessions.stamp()}
-        )
+        failed = {**(sessions.load(record["id"]) or record), "cause": f"no se pudo lanzar: {e}", "launching": ""}
+        failed["history"] = sessions.close_history(failed, "left")
+        sessions.save({**failed, "state": "left", "ended": sessions.stamp(), "heartbeat": sessions.stamp()})
         release(slug, item, record["id"])
         raise
 

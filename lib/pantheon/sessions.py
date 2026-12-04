@@ -337,6 +337,8 @@ def outcome_of(record, state):
     """How an attempt ended, for the history of its turn."""
     if state == "finished":
         return "posteó"
+    if str(record.get("cause", "")).startswith("no se pudo lanzar"):
+        return "no se pudo lanzar"
     if state == "left":
         return "la sesión se dejó"
     if record.get("uncertain"):
@@ -366,11 +368,13 @@ def turn_history(slug, item, turn):
     return sorted(found, key=lambda pair: (pair[1].get("launched", ""), pair[1].get("number", 0)))
 
 
-def set_outcome(session_id, outcome):
-    """Replace the outcome of the last attempt of a session (Elios learns why one died after it closed)."""
+def set_outcome(session_id, outcome, cause=None):
+    """Replace the outcome (and cause) of the last attempt of a session: Elios learns why one died after it closed."""
     record = load(session_id)
     if record and record.get("history"):
         record["history"][-1]["outcome"] = outcome
+        if cause is not None:
+            record["history"][-1]["cause"] = cause
         save(record)
 
 

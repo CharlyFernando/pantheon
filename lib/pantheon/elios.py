@@ -424,15 +424,17 @@ class Elios:
         agent = record.get("agent", "")
         cause = record.get("cause") or "el proceso terminó sin postear"
         text = agents.read_log(record.get("log"), record.get("log_offset", 0))
+        warning = agents.detect_billing(agent, text)
+        if warning:
+            cause = f"{agent} avisó de saldo o cuota agotados ({warning[0]})"
+            sessions.set_outcome(record["id"], "sin saldo o cuota", cause)
         signature = f"sesión {record['id']}, intento {attempt_number(record)})"
         history = sessions.turn_history(slug, name, record.get("launched_turn"))
         if not any(signature in body for _, _, body in board.keyed_notes(store.read(slug, name)[1], "crash")):
             self.note(slug, name, crash_report(record, cause, text, history), "crash")
         failed = f"el intento {attempt_number(record)} de {role} con {agent} ({record['id']})"
-        warning = agents.detect_billing(agent, text)
         if warning:
             cause_text, until = warning
-            sessions.set_outcome(record["id"], "sin saldo o cuota")
             agents.mark_unavailable(agent, cause_text, until, record.get("model", ""))
             self.hand_to_human(slug, name, f"{agent} sin saldo o cuota")
             hours = f" hasta {until}" if until else ""
