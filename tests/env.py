@@ -116,12 +116,13 @@ class Env(unittest.TestCase):
             target.write('[forges]\n"code.example.org" = "gitlab"\n')
         self.env = {**os.environ, "PANTHEON_HOME": self.home, "PANTHEON_CONFIG": self.config}
         os.environ.update(PANTHEON_HOME=self.home, PANTHEON_CONFIG=self.config)
+        self.addCleanup(self.restore_environment)
         self.alpha = make_repo(self.tmp.name, "alpha", "git@code.example.org:team/alpha.git")
         self.beta = make_repo(self.tmp.name, "beta", "https://github.com/me/beta.git")
         self.outside = os.path.join(self.tmp.name, "outside")
         os.makedirs(self.outside)
 
-    def tearDown(self):
+    def restore_environment(self):
         os.environ.pop("PANTHEON_HOME", None)
         os.environ.pop("PANTHEON_CONFIG", None)
         self.tmp.cleanup()

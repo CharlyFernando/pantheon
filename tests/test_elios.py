@@ -143,6 +143,9 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         elios.Elios().tick()
         self.assertEqual(len(self.turns()), 1, "a notice is sent once, also after a restart")
 
+    def test_the_test_home_outlives_every_cleanup_so_no_cleanup_reads_the_real_one(self):
+        self.addCleanup(lambda: self.assertEqual(os.environ.get("PANTHEON_HOME"), self.home))
+
     def turns(self):
         return [line for line in self.told() if "your turn" in line]
 
@@ -182,6 +185,12 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertNotIn("nueva ronda", self.extras()[1]["prompt"])
         self.assertEqual(sorted(s["role"] for s in sessions.every()), ["coder", "reviewer"], "the retry reused the coder session")
         self.assertEqual(len(self.notes("crash")), 1)
+        coder = next(s for s in sessions.every() if s["role"] == "coder")
+        first, second = coder["history"][:2]
+        self.assertEqual((first["number"], first["resumed"], first["retry"], first["outcome"]), (1, False, False, "cayó"))
+        self.assertEqual((second["number"], second["resumed"], second["retry"]), (2, True, True))
+        self.assertTrue(first["ended"] and first["launched"])
+        self.assertIn("Intentos de este turno (1 hasta ahora)", self.notes("crash")[0][2])
         alerts = [a for a in self.notes("alert") if "el intento" in a[2]]
         self.assertEqual(len(alerts), 1)
         self.assertRegex(alerts[0][2], r"^falló el intento 1 de coder con fake .* porque .*; decidí relanzarlo una vez; sigo$")
@@ -205,7 +214,19 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         elios.Elios().tick()
         self.assertEqual(len(sessions.every()), 2)
         self.assertEqual(len(self.notes("crash")), 2)
-        self.assertEqual(len([a for a in self.notes("alert") if "el intento" in a[2]]), 2)
+        texts = [a[2] for a in self.notes("alert") if "el intento" in a[2]]
+        self.assertEqual(len(texts), 2)
+        self.assertIn("el intento 1 de coder", texts[0])
+        self.assertIn("el intento 2 de coder", texts[1], "a retry in a new session continues the count")
+        second = self.notes("crash")[1][2]
+        self.assertIn("intento 2)", second)
+        self.assertIn("Intentos de este turno (2 hasta ahora)", second)
+        self.assertIn("- intento 1 (", second)
+        self.assertIn("resultado: cayó", second)
+        history = sessions.turn_history("alpha", "A-1", "0")
+        self.assertEqual([entry["number"] for _, entry in history], [1, 2])
+        self.assertEqual(len({session_id for session_id, _ in history}), 2)
+        self.assertTrue(all(entry["ended"] and entry["launched"] for _, entry in history))
         self.assertEqual(len(self.told()), 3, self.told())
         self.assertIn("coder died again", self.told()[2])
         self.assertEqual(self.turns(), [], "the alert already told the human")
@@ -243,6 +264,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         closed = sessions.load(first["id"])
         self.assertEqual(closed["state"], "died")
         self.assertIn("max_turn_minutes", closed["cause"])
+        self.assertEqual(closed["history"][-1]["outcome"], "cortado por max_turn_minutes")
         later = [r for r in sessions.every() if r["id"] != first["id"]]
         self.assertEqual(len(later), 1)
         self.assertEqual([r["id"] for r in self.live()], [later[0]["id"]])

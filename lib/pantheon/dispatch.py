@@ -255,6 +255,9 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
         command = agents.argv(template, text, harness, model, **values)
         log_path = os.path.join(logs_dir(), f"{record['id']}.log")
         attempt = len(record.get("usage", [])) + 1
+        turn = header.get("turn", "0")
+        number = len(sessions.turn_history(slug, item, turn)) + 1
+        entry = {"number": number, "turn": turn, "launched": sessions.stamp(), "resumed": resumes, "retry": retry, "ended": "", "outcome": ""}
         offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(f"\n===== {sessions.stamp()} {board.signature(role, agent, record['id'])} on {slug}/{item}\n")
@@ -263,7 +266,9 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             record = sessions.touch(
                 record,
                 launching=sessions.stamp(),
-                launched=sessions.stamp(),
+                launched=entry["launched"],
+                turn_attempt=number,
+                history=[*record.get("history", []), entry],
                 log=log_path,
                 log_offset=offset,
                 attempt=attempt,
@@ -293,7 +298,6 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             launched_turn=header.get("turn", "0"),
             harness_session=harness,
             launching="",
-            launched=sessions.stamp(),
         )
     except BaseException as e:
         if not sessions.stop_group(process.pid, process=process):

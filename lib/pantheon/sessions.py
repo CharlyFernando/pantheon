@@ -333,6 +333,47 @@ def posted_since_launch(record):
         return False
 
 
+def outcome_of(record, state):
+    """How an attempt ended, for the history of its turn."""
+    if state == "finished":
+        return "posteó"
+    if state == "left":
+        return "la sesión se dejó"
+    if record.get("uncertain"):
+        return "lanzamiento incierto"
+    if str(record.get("cause", "")).startswith("pasó de max_turn_minutes"):
+        return "cortado por max_turn_minutes"
+    return "cayó"
+
+
+def close_history(record, state):
+    """The attempt history of `record` with its open attempt ended now."""
+    history = [dict(entry) for entry in record.get("history", [])]
+    if history and not history[-1].get("ended"):
+        history[-1].update(ended=stamp(), outcome=outcome_of(record, state), cause=record.get("cause", ""))
+    return history
+
+
+def turn_history(slug, item, turn):
+    """[(session id, attempt)] of every attempt made for one turn of an item, across sessions, oldest first."""
+    found = [
+        (record["id"], entry)
+        for record in every()
+        if record.get("repo") == slug and record.get("item") == item
+        for entry in record.get("history", [])
+        if str(entry.get("turn")) == str(turn)
+    ]
+    return sorted(found, key=lambda pair: (pair[1].get("launched", ""), pair[1].get("number", 0)))
+
+
+def set_outcome(session_id, outcome):
+    """Replace the outcome of the last attempt of a session (Elios learns why one died after it closed)."""
+    record = load(session_id)
+    if record and record.get("history"):
+        record["history"][-1]["outcome"] = outcome
+        save(record)
+
+
 def close(record, state):
     """Close the session as `state` and delete the permissions generated for it."""
     from . import permissions, usage
@@ -340,7 +381,7 @@ def close(record, state):
     if record.get("mode") == "headless" and record.get("pid") and not running(record):
         record = usage.capture(record)
     permissions.remove_settings(record["id"])
-    record = {**record, "state": state, "ended": stamp()}
+    record = {**record, "history": close_history(record, state), "state": state, "ended": stamp()}
     save(record)
     return record
 

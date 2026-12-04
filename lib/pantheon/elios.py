@@ -203,7 +203,27 @@ def useful_lines(text):
     ]
 
 
-def crash_report(record, cause, log_text):
+def attempt_number(record):
+    """Which attempt of its turn this session's last launch was (a retry in a new session continues the count)."""
+    return record.get("turn_attempt") or record.get("attempt", 1)
+
+
+def history_lines(history, current):
+    """The attempts of one turn as report lines: launch, end, whether it resumed, and how it ended."""
+    lines = []
+    for session_id, entry in history:
+        marks = [mark for mark, on in (("retoma la conversación", entry.get("resumed")), ("reintento", entry.get("retry"))) if on]
+        lines.append(
+            f"- intento {entry.get('number')} ({session_id}{', este' if session_id == current else ''}): "
+            f"lanzado {entry.get('launched') or '?'}, terminó {entry.get('ended') or 'sin cerrar'}, "
+            f"resultado: {entry.get('outcome') or 'en curso'}"
+            + (f" ({entry['cause']})" if entry.get("cause") else "")
+            + (f"; {', '.join(marks)}" if marks else "")
+        )
+    return "\n".join(lines)
+
+
+def crash_report(record, cause, log_text, history=()):
     """The text of the report a dead attempt leaves in its item; it states what the log lacks."""
     lines = useful_lines(log_text)[-LOG_LINES:]
     if lines:
@@ -219,12 +239,14 @@ def crash_report(record, cause, log_text):
     changes = "\n".join("    " + line for line in status.splitlines()) if status else "    (sin cambios)"
     if status is None:
         changes = "    (no se pudo leer: el worktree no existe o git falló)"
+    previous = history_lines(history, record["id"]) if history else "- (sin historial de intentos)"
     return (
         f"Informe de caída de {record.get('role')} con {record.get('agent')} "
-        f"(sesión {record['id']}, intento {record.get('attempt', 1)})\n\n"
+        f"(sesión {record['id']}, intento {attempt_number(record)})\n\n"
         f"- causa: {cause}\n"
         f"- duración: {duration_text(record)}\n"
         f"- log: {record.get('log') or '(ninguno)'}\n\n"
+        f"Intentos de este turno ({len(history)} hasta ahora):\n\n{previous}\n\n"
         f"Últimas líneas del log:\n\n{shown}\n\n"
         f"git status --short del worktree:\n\n{changes}"
     )
@@ -402,13 +424,15 @@ class Elios:
         agent = record.get("agent", "")
         cause = record.get("cause") or "el proceso terminó sin postear"
         text = agents.read_log(record.get("log"), record.get("log_offset", 0))
-        signature = f"sesión {record['id']}, intento {record.get('attempt', 1)})"
+        signature = f"sesión {record['id']}, intento {attempt_number(record)})"
+        history = sessions.turn_history(slug, name, record.get("launched_turn"))
         if not any(signature in body for _, _, body in board.keyed_notes(store.read(slug, name)[1], "crash")):
-            self.note(slug, name, crash_report(record, cause, text), "crash")
-        failed = f"el intento {record.get('attempt', 1)} de {role} con {agent} ({record['id']})"
+            self.note(slug, name, crash_report(record, cause, text, history), "crash")
+        failed = f"el intento {attempt_number(record)} de {role} con {agent} ({record['id']})"
         warning = agents.detect_billing(agent, text)
         if warning:
             cause_text, until = warning
+            sessions.set_outcome(record["id"], "sin saldo o cuota")
             agents.mark_unavailable(agent, cause_text, until, record.get("model", ""))
             self.hand_to_human(slug, name, f"{agent} sin saldo o cuota")
             hours = f" hasta {until}" if until else ""
