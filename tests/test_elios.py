@@ -18,9 +18,17 @@ sys.path.insert(0, HERE)
 
 from env import description, SCRIPT, Env
 
-from pantheon import dispatch, elios, sessions, store
+from pantheon import agents, board, dispatch, elios, sessions, store
 
 FAKE = os.path.join(HERE, "fake_agent.py")
+FLAKY = """import os, sys
+with open(sys.argv[2], "a", encoding="utf-8") as count:
+    count.write("run\\n")
+if os.path.exists(sys.argv[1]):
+    print("Insufficient balance: add credits to continue")
+    raise SystemExit(1)
+print("ok")
+"""
 NOTIFY = os.path.join(HERE, "fake_notify.py")
 CAST = ("--cast", "coder=fake:m1", "--cast", "reviewer=fake:m2", "--cast", "qa=fake:m3")
 
@@ -61,8 +69,19 @@ launch = ["/nonexistent/agent"]
 
 [agents.ide]
 headless = false
+
+[agents.hang]
+launch = ["sh", "-c", "trap '' TERM; sleep 60 & wait", "x", "{{prompt}}"]
+
+[agents.broke]
+launch = [{python}, "-c", "print('You exceeded your current quota, please check your plan and billing details. Try again in 2 hours'); raise SystemExit(1)"]
+
+[agents.flaky]
+launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{self.tmp.name}/flaky.count", "{{prompt}}"]
 """
             )
+        with open(os.path.join(self.tmp.name, "flaky.py"), "w", encoding="utf-8") as target:
+            target.write(FLAKY)
         self.elios_config()
         self.ok(self.alpha, "init", "A-1", "--new-worktree")
         self.addCleanup(self.stop_agents)
@@ -79,6 +98,9 @@ headless = false
             process.kill()
             process.wait()
         dispatch.children.clear()
+        for record in sessions.every():
+            if record.get("pid"):
+                sessions.stop_group(record["pid"], grace=0.2)
 
     def told(self):
         try:
@@ -119,29 +141,71 @@ headless = false
         elios.Elios().tick()
         self.assertEqual(len(self.told()), 1, "a notice is sent once, also after a restart")
 
-    def test_a_crashed_agent_is_told_and_not_relaunched(self):
-        self.approve("crash:m1")
+    def live(self):
+        return [r for r in sessions.every() if r.get("state") == "active" and r.get("pid") and sessions.running(r)]
+
+    def notes(self, key, item="A-1"):
+        return board.keyed_notes(store.read("alpha", item)[1], key)
+
+    def age_launch(self, session_id, minutes=120):
+        past = sessions.utcnow() - datetime.timedelta(minutes=minutes)
+        sessions.save({**sessions.load(session_id), "launched": sessions.stamp(past)})
+
+    def extras(self):
+        with open(self.record + ".extra", encoding="utf-8") as source:
+            return [json.loads(line) for line in source]
+
+    def test_a_crash_is_retried_once_resuming_the_conversation_and_not_as_a_new_round(self):
+        patched = mock.patch.dict(os.environ, {"FAKE_CRASH": "1"})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.approve()
         watcher = elios.Elios()
         watcher.tick()
-        holder = self.header()["holder"]
+        self.wait_children()
+        self.assertEqual(sessions.every()[0]["state"], "active", "nobody has closed it yet")
+        watcher.tick()
+        self.assertLessEqual(len(self.live()), 1)
         self.wait_children()
         watcher.tick()
-        self.assertEqual(self.header()["holder"], "")
-        self.assertEqual(sessions.load(holder)["state"], "died")
+        self.assertEqual(self.header()["next"], "reviewer")
+        with open(self.record, encoding="utf-8") as source:
+            runs = [line.split() for line in source]
+        self.assertEqual([r[0] for r in runs[:2]], ["launch", "resume"])
+        self.assertEqual(runs[0][1], runs[1][1], "the conversation is resumed")
+        self.assertIn("reintento del mismo turno", self.extras()[1]["prompt"])
+        self.assertNotIn("nueva ronda", self.extras()[1]["prompt"])
+        self.assertEqual(sorted(s["role"] for s in sessions.every()), ["coder", "reviewer"], "the retry reused the coder session")
+        self.assertEqual(len(self.notes("crash")), 1)
+        alerts = self.notes("alert")
+        self.assertEqual(len(alerts), 1)
+        self.assertRegex(alerts[0][2], r"^falló el intento 1 de coder con fake .* porque .*; decidí relanzarlo una vez; sigo$")
         self.assertEqual(len(self.told()), 1)
-        self.assertIn("coder died", self.told()[0])
-        self.assertIn(f"{holder}.log", self.told()[0])
+        self.assertIn("coder died, retrying", self.told()[0])
+        self.assertIn("falló el intento 1", self.ok(self.alpha, "alerts"))
+
+    def test_a_second_crash_hands_the_turn_to_the_human_and_nothing_launches_again(self):
+        self.approve("crash:m1")
+        watcher = elios.Elios()
+        for _ in range(3):
+            watcher.tick()
+            self.assertLessEqual(len(self.live()), 1)
+            self.wait_children()
+        watcher.tick()
+        header = self.header()
+        self.assertEqual((header["next"], header["holder"]), ("human", ""))
+        self.assertIn("cayó dos veces", header["reason"])
+        self.assertEqual([s["state"] for s in sessions.every()], ["died", "died"])
         watcher.tick()
         elios.Elios().tick()
-        self.assertEqual((len(sessions.every()), len(self.told())), (1, 1))
+        self.assertEqual(len(sessions.every()), 2)
+        self.assertEqual(len(self.notes("crash")), 2)
+        self.assertEqual(len(self.notes("alert")), 2)
+        self.assertEqual(len(self.told()), 2, self.told())
+        self.assertIn("coder died again", self.told()[1])
+        self.assertFalse([line for line in self.told() if "your turn" in line], "the alert already told the human")
 
-        time.sleep(1.1)  # approvals are stamped to the second
-        self.approve()
-        watcher.tick()
-        self.wait_children()
-        self.assertEqual(self.header()["next"], "reviewer", "a new approval tries the turn again")
-
-    def test_an_agent_launched_by_hand_that_crashed_is_not_relaunched(self):
+    def test_an_agent_launched_by_hand_that_crashed_gets_the_same_single_retry(self):
         elios.Elios().tick()
         self.approve("crash:m1")
         self.ok(self.alpha, "dispatch", "A-1")
@@ -151,9 +215,142 @@ headless = false
             time.sleep(0.05)
         watcher = elios.Elios()
         watcher.tick()
+        self.wait_children()
         watcher.tick()
-        self.assertEqual(len(sessions.every()), 1)
-        self.assertIn("coder died", self.told()[0])
+        watcher.tick()
+        self.assertEqual(len(sessions.every()), 2)
+        self.assertEqual(self.header()["next"], "human")
+
+    def test_a_hung_attempt_is_cut_with_the_child_that_ignores_sigterm_and_retried_once(self):
+        patched = mock.patch.object(elios, "TERM_GRACE", 0.3)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.approve("hang:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        first = sessions.every()[0]
+        self.assertTrue(sessions.group_alive(first["pid"]))
+        watcher.tick()
+        self.assertEqual(len(sessions.every()), 1, "within the limit nothing is touched")
+        self.age_launch(first["id"])
+        watcher.tick()
+        self.assertFalse(sessions.group_alive(first["pid"]), "no process of the group remains")
+        closed = sessions.load(first["id"])
+        self.assertEqual(closed["state"], "died")
+        self.assertIn("max_turn_minutes", closed["cause"])
+        later = [r for r in sessions.every() if r["id"] != first["id"]]
+        self.assertEqual(len(later), 1)
+        self.assertEqual([r["id"] for r in self.live()], [later[0]["id"]])
+        self.age_launch(later[0]["id"])
+        watcher.tick()
+        self.assertFalse(sessions.group_alive(later[0]["pid"]))
+        self.assertEqual(self.live(), [])
+        self.assertEqual((self.header()["next"], len(sessions.every())), ("human", 2))
+        self.assertIn("max_turn_minutes", self.notes("crash")[0][2])
+
+    def test_the_crash_report_has_log_lines_git_status_duration_and_cause(self):
+        worktree = self.header()["worktree"]
+        with open(os.path.join(worktree, "wip.txt"), "w", encoding="utf-8") as target:
+            target.write("x")
+        log_path = os.path.join(self.tmp.name, "attempt.log")
+        with open(log_path, "w", encoding="utf-8") as target:
+            target.write("===== stamp coder@codex\n$ codex exec\nlast words\n" + "\n".join(f"line {i}" for i in range(30)) + "\n")
+        began = sessions.stamp(sessions.utcnow() - datetime.timedelta(minutes=10))
+        record = {
+            "id": "s-1", "role": "coder", "agent": "codex", "attempt": 1, "cwd": worktree,
+            "log": log_path, "launched": began, "ended": sessions.stamp(),
+        }
+        text = elios.crash_report(record, "el proceso terminó sin postear", agents.read_log(log_path))
+        self.assertIn("?? wip.txt", text)
+        self.assertIn("causa: el proceso terminó sin postear", text)
+        self.assertIn("duración: 10 min", text)
+        self.assertIn("line 29", text)
+        self.assertNotIn("last words", text, "only the last lines")
+        self.assertNotIn("codex exec", text, "dispatch's own header lines are not the agent's output")
+        empty = os.path.join(self.tmp.name, "empty.log")
+        with open(empty, "w", encoding="utf-8") as target:
+            target.write("===== stamp coder@claude\n$ claude -p\n")
+        silent = elios.crash_report({**record, "agent": "claude", "log": empty}, "colgado", agents.read_log(empty))
+        self.assertIn("sin líneas útiles", silent)
+        self.assertIn("--output-format json", silent)
+        self.assertNotIn("line 0", silent)
+
+    def test_an_unreadable_state_file_is_an_error_and_not_a_first_start(self):
+        self.assertIsNone(elios.load_state())
+        os.makedirs(self.home, exist_ok=True)
+        for content in ("{not json", "[]", '{"tried": {}}', '{"tried": {}, "told": {}, "ready": {}, "retried": []}'):
+            with open(elios.state_path(), "w", encoding="utf-8") as target:
+                target.write(content)
+            with self.assertRaises(elios.StateError):
+                elios.Elios()
+            result = self.cli(self.outside, "elios", "--once")
+            self.assertEqual(result.returncode, elios.STATE_UNREADABLE, content)
+            self.assertIn("cannot read", result.stderr)
+            with open(elios.state_path(), encoding="utf-8") as source:
+                self.assertEqual(source.read(), content, "the file is not overwritten")
+        with open(elios.state_path(), "w", encoding="utf-8") as target:
+            target.write('{"tried": {}, "told": {}, "ready": {}}')
+        elios.Elios().tick()
+
+    def test_a_new_approval_in_the_same_second_allows_another_attempt(self):
+        self.approve("ghost:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        first = self.header()
+        self.assertEqual(self.live(), [])
+        self.assertIn("could not launch", self.told()[0])
+        self.approve()
+        second, history = store.read("alpha", "A-1")
+        store.write("alpha", "A-1", {**second, "approved": first["approved"]}, history)
+        self.assertNotEqual(first["approval"], second["approval"])
+        watcher.tick()
+        self.wait_children()
+        self.assertEqual(self.header()["next"], "reviewer")
+
+    def test_a_launch_that_could_not_save_its_pid_is_settled_without_a_human_command(self):
+        patched = mock.patch.object(elios, "TERM_GRACE", 0.3)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.approve("slow:m1")
+        real_touch, real_save = sessions.touch, sessions.save
+
+        def failing_touch(record, **changes):
+            if changes.get("pid"):
+                raise OSError("disk full")
+            return real_touch(record, **changes)
+
+        def failing_save(record):
+            if record.get("pid"):
+                raise OSError("disk full")
+            return real_save(record)
+
+        with mock.patch.object(sessions, "touch", failing_touch), mock.patch.object(
+            sessions, "save", failing_save
+        ), mock.patch.object(sessions, "stop_group", lambda *a, **k: False):
+            with self.assertRaises(dispatch.Stuck):
+                dispatch.run("alpha", "A-1")
+        marked = sessions.load(self.header()["holder"])
+        self.assertTrue(marked["launching"])
+        self.assertFalse(marked["pid"])
+        group = next(iter(sessions.groups_of(marked["id"])))
+        self.addCleanup(sessions.stop_group, group, 0.2)
+        self.assertTrue(sessions.group_alive(group))
+        self.assertRaises(dispatch.Busy, dispatch.run, "alpha", "A-1")
+
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertTrue(sessions.group_alive(group), "a fresh mark may belong to a launch in progress")
+        sessions.save({**sessions.load(marked["id"]), "launching": sessions.stamp(sessions.utcnow() - datetime.timedelta(minutes=5))})
+        watcher.tick()
+        self.assertFalse(sessions.group_alive(group))
+        closed = sessions.load(marked["id"])
+        self.assertEqual((closed["state"], closed["launching"], closed["uncertain"]), ("died", "", True))
+        later = [r for r in sessions.every() if r["id"] != marked["id"]]
+        self.assertEqual([r["id"] for r in self.live()], [r["id"] for r in later])
+        self.assertEqual(watcher.state["retried"], {}, "the single retry is still there")
+        self.assertIn("no guardó su pid", self.notes("alert")[0][2])
+        self.assertIn("sin gastar el reintento", self.notes("alert")[0][2])
+        self.assertEqual(self.header()["next"], "coder")
 
     def test_a_long_turn_keeps_its_lease_while_its_process_runs(self):
         self.approve("slow:m1")
@@ -233,14 +430,21 @@ headless = false
     def test_notify_only_repos_are_watched_but_never_launched(self):
         self.elios_config('notify_only = ["alpha"]')
         self.approve()
+        elios.Elios().tick()
+        self.assertEqual(self.told(), [], "an agent turn that was already pending at the start is old")
+        self.ok(self.alpha, "init", "A-2", "--new-worktree")
         watcher = elios.Elios()
         watcher.tick()
+        self.approve(item="A-2")
+        watcher.tick()
+        watcher.tick()
         self.assertEqual(sessions.every(), [])
+        self.assertEqual(self.told(), ["alpha/A-2: coder turn\tfake:m1 is up; launch it with: pantheon dispatch alpha/A-2"])
         self.assertIn("nothing to launch", self.ok(self.alpha, "elios", "--dry-run"))
         coder = self.join(self.alpha, "coder", "A-1", model="m1")
         self.ok(self.alpha, "post", "A-1", "--session", coder, "--next", "human", "-m", description("which one?"))
         watcher.tick()
-        self.assertEqual(self.told(), ["alpha/A-1: your turn\tescalated · turn 1"])
+        self.assertEqual(self.told()[1], "alpha/A-1: your turn\tescalated · turn 1")
 
     def test_the_first_look_is_silent_and_the_humans_own_posts_too(self):
         self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "coder", "-m", description("go"))
@@ -299,6 +503,154 @@ headless = false
         watcher.tick()
         self.assertIn("launch of alpha/A-0", watcher.errors)
         self.assertIn("alpha/A-1", watcher.state["tried"])
+
+    def test_an_agent_out_of_balance_is_marked_hands_the_turn_over_and_keeps_the_retry(self):
+        self.ok(self.alpha, "init", "A-2", "--new-worktree")
+        self.approve("broke:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        watcher.tick()
+        entry = agents.unavailable()["broke"]
+        self.assertIn("exceeded your current quota", entry["cause"])
+        self.assertTrue(entry["until"], "the warning said when it frees up")
+        self.assertEqual(entry["model"], "m1")
+        header = self.header()
+        self.assertEqual((header["next"], header["holder"]), ("human", ""))
+        self.assertIn("sin saldo o cuota", header["reason"])
+        self.assertEqual((len(sessions.every()), watcher.state["retried"]), (1, {}))
+        self.assertIn("no disponible", self.notes("alert")[0][2])
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn(os.path.join(self.home, "agents-state.json"), [agents.state_path()])
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.config), "agents-state.json")))
+
+        self.approve("broke:m1", item="A-2")
+        watcher.tick()
+        watcher.tick()
+        self.assertEqual([r["item"] for r in sessions.every()], ["A-1"], "nothing is launched to it")
+        self.assertEqual(len(self.notes("alert", "A-2")), 1, "the wait is told once")
+        self.assertEqual(len(self.told()), 2)
+        self.assertIn("is unavailable", self.cli(self.alpha, "dispatch", "A-2").stderr)
+        self.assertEqual(self.header("A-2")["next"], "coder")
+
+    def test_an_agent_comes_back_when_another_session_of_it_ends_well(self):
+        self.approve("fake:m1")
+        past = sessions.utcnow() - datetime.timedelta(minutes=5)
+        agents.mark_unavailable("fake", "Insufficient balance", "", "m1", now=past)
+        agents.update_unavailable("fake", checked=agents.stamp())
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertEqual(sessions.every(), [])
+        self.assertEqual(len(self.notes("alert")), 1)
+        good = sessions.create("fake", "reviewer", repo="alpha", item="A-9", mode="headless")
+        sessions.save({**good, "state": "finished", "ended": sessions.stamp()})
+        watcher.tick()
+        self.wait_children()
+        self.assertNotIn("fake", agents.unavailable())
+        self.assertEqual(len(sessions.every()), 2, "the turn that waited was launched")
+        self.assertIn("volvió", self.notes("alert")[1][2])
+        self.assertIn("fake is available", " ".join(self.told()))
+
+    def test_a_probe_brings_an_agent_back_only_when_it_answers(self):
+        flag, count = os.path.join(self.tmp.name, "flaky.flag"), os.path.join(self.tmp.name, "flaky.count")
+        with open(flag, "w", encoding="utf-8"):
+            pass
+        self.approve("flaky:m1")
+        long_ago = sessions.utcnow() - datetime.timedelta(hours=1)
+        agents.mark_unavailable("flaky", "Insufficient balance", "", "m1", now=long_ago)
+
+        def probes():
+            try:
+                with open(count, encoding="utf-8") as source:
+                    return len(source.read().split())
+            except FileNotFoundError:
+                return 0
+
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertEqual(probes(), 1)
+        self.assertIn("flaky", agents.unavailable())
+        watcher.tick()
+        self.assertEqual(probes(), 1, "the next probe waits for the recheck interval")
+        self.assertEqual(sessions.every(), [])
+        self.assertEqual(len(self.notes("alert")), 1)
+        os.remove(flag)
+        agents.update_unavailable("flaky", checked=agents.stamp(long_ago))
+        watcher.tick()
+        self.wait_children()
+        self.assertEqual(probes(), 3, "the probe, then the launched turn")
+        self.assertNotIn("flaky", agents.unavailable())
+        self.assertEqual(len(sessions.every()), 1)
+
+    def test_the_release_time_of_a_warning_is_read_and_waited_for(self):
+        now = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(agents.release_time("Claude AI usage limit reached|1796299200", now), "2026-12-03T12:00:00Z")
+        self.assertEqual(agents.release_time("quota hit, try again in 2 hours", now), "2026-12-03T14:00:00Z")
+        self.assertEqual(agents.release_time("resets 2026-12-04T01:30:00Z", now), "2026-12-04T01:30:00Z")
+        self.assertEqual(agents.release_time("nothing here", now), "")
+        entry = {"since": "2026-12-03T10:00:00Z", "until": "2026-12-03T14:00:00Z", "checked": "2026-12-03T10:00:00Z"}
+        self.assertFalse(agents.probe_due(entry, 30, now))
+        self.assertTrue(agents.probe_due(entry, 30, now + datetime.timedelta(hours=3)))
+        open_ended = {"since": "2026-12-03T10:00:00Z", "until": "", "checked": "2026-12-03T11:45:00Z"}
+        self.assertFalse(agents.probe_due(open_ended, 30, now))
+        self.assertTrue(agents.probe_due(open_ended, 30, now + datetime.timedelta(minutes=20)))
+
+    def test_every_agent_has_its_billing_warnings_and_ordinary_failures_are_not_billing(self):
+        samples = {
+            "claude": "5-hour limit reached ∙ resets 3pm",
+            "codex": "You've hit your usage limit. Try again in 3 hours.",
+            "gentle": "Error: Insufficient Balance",
+            "opencode": "AI_APICallError: insufficient_quota",
+            "antigravity": "Your credit balance is too low to access the API",
+        }
+        for agent, line in samples.items():
+            found = agents.detect_billing(agent, f"working\n{line}\nbye")
+            self.assertTrue(found, agent)
+            self.assertEqual(found[0], line)
+        self.assertIsNone(agents.detect_billing("claude", "Traceback: KeyError 'x'\nconnection reset"))
+
+    def test_a_tick_closes_the_session_and_captures_the_tokens_without_anyone_reading_it(self):
+        fixture = os.path.join(HERE, "fixtures", "usage", "codex-first.jsonl")
+        patched = mock.patch.dict(os.environ, {"FAKE_USAGE": fixture})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.approve()
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        coder = sessions.every()[0]["id"]
+        self.assertEqual(sessions.load(coder)["state"], "active")
+        self.assertNotIn("## usage ·", store.read("alpha", "A-1")[1])
+        watcher.tick()
+        record = sessions.load(coder)
+        self.assertEqual((record["state"], len(record["usage"])), ("finished", 1))
+        self.assertIn("## usage ·", store.read("alpha", "A-1")[1])
+
+    def test_install_writes_the_unit_with_the_path_and_enables_it(self):
+        calls = []
+
+        def systemctl(*args):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        config = os.path.join(self.tmp.name, "xdg")
+        env = {"XDG_CONFIG_HOME": config, "PATH": "/opt/agents/bin:/usr/bin"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(elios, "systemctl", systemctl):
+            lines = elios.install()
+        unit = os.path.join(config, "systemd", "user", "pantheon-elios.service")
+        with open(unit, encoding="utf-8") as source:
+            text = source.read()
+        self.assertIn('Environment="PATH=/opt/agents/bin:/usr/bin"', text)
+        self.assertRegex(text, r"(?m)^ExecStart=/usr/bin/env python3 -I \S+pantheon\.py elios$")
+        self.assertNotIn("@", text)
+        self.assertEqual(calls, [("daemon-reload",), ("enable", "--now", "pantheon-elios")])
+        self.assertEqual(lines[0], f"wrote {unit}")
+        refuses = lambda *args: subprocess.CompletedProcess(args, 1, "", "no bus")
+        with mock.patch.dict(os.environ, env), mock.patch.object(elios, "systemctl", refuses):
+            with self.assertRaises(ValueError) as caught:
+                elios.install()
+        self.assertIn("no bus", str(caught.exception))
+        self.assertIn(unit, str(caught.exception))
 
     def test_one_elios_runs_and_stopping_it_leaves_its_agents_running(self):
         self.approve("slow:m1")

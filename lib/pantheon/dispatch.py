@@ -43,6 +43,10 @@ class Stuck(Refused):
     """A launched process could not be confirmed gone; the item stays held."""
 
 
+class Unavailable(Refused):
+    """The agent of the turn is out of balance or quota; nothing is launched to it."""
+
+
 class Busy(Refused):
     """Another session is still at work; the same dispatch may succeed later."""
 
@@ -115,13 +119,10 @@ def attempted(slug, item, turn):
 def running_attempt(slug, item):
     """A launched session of the item whose process still runs, or None."""
     for record in sessions.every():
-        if (
-            record.get("repo") == slug
-            and record.get("item") == item
-            and record.get("mode") == "headless"
-            and record.get("pid")
-            and sessions.running(record)
-        ):
+        if record.get("repo") != slug or record.get("item") != item or record.get("mode") != "headless":
+            continue
+        uncertain = record.get("state") == "active" and record.get("launching") and not record.get("pid")
+        if uncertain or (record.get("pid") and sessions.running(record)):
             return record
     return None
 
@@ -151,6 +152,13 @@ def plan(slug, item):
         raise Refused(str(e)) from e
     if not spec.get("enabled", True):
         raise Refused(f"agent {agent} is disabled in the config")
+    try:
+        entry = agents.unavailable().get(agent)
+    except agents.StateError as e:
+        raise Refused(str(e)) from e
+    if entry:
+        until = f", until {entry['until']}" if entry.get("until") else ""
+        raise Unavailable(f"agent {agent} is unavailable since {entry.get('since', '?')}{until}: {entry.get('cause', '')}")
     return role, agent, model, spec, header
 
 
@@ -211,7 +219,7 @@ def run(slug, item, dry_run=False):
         return f"would run in {worktree}: {agents.describe(agents.argv(template, text, harness, model, **values))}"
 
     if resumes:
-        record = sessions.touch(previous, state="active", pid=0, pid_start="", ended="")
+        record = sessions.touch(previous, state="active", pid=0, pid_start="", ended="", cause="", launching="", stuck=False, uncertain=False)
     else:
         record = sessions.create(
             agent, role, repo=slug, item=item, model=model, mode="headless", harness_session=harness, cwd=worktree
@@ -227,7 +235,9 @@ def run(slug, item, dry_run=False):
         raise
     except BaseException:
         permissions.remove_settings(record["id"])
-        sessions.save({**(sessions.load(record["id"]) or record), "state": "left", "heartbeat": sessions.stamp()})
+        sessions.save(
+            {**(sessions.load(record["id"]) or record), "state": "left", "launching": "", "heartbeat": sessions.stamp()}
+        )
         release(slug, item, record["id"])
         raise
 
@@ -246,6 +256,16 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             log.write(f"\n===== {sessions.stamp()} {board.signature(role, agent, record['id'])} on {slug}/{item}\n")
             log.write(f"$ {agents.describe(command)}\n")
             log.flush()
+            sessions.touch(
+                record,
+                launching=sessions.stamp(),
+                launched=sessions.stamp(),
+                log=log_path,
+                log_offset=offset,
+                attempt=attempt,
+                launched_turn=header.get("turn", "0"),
+                harness_session=harness,
+            )
             process = subprocess.Popen(
                 command,
                 cwd=worktree,
@@ -268,6 +288,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
             attempt=attempt,
             launched_turn=header.get("turn", "0"),
             harness_session=harness,
+            launching="",
         )
     except BaseException as e:
         if not sessions.stop_group(process.pid, process=process):
@@ -276,7 +297,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
         process.wait()
         sessions.close(
             {**(sessions.load(record["id"]) or record), "pid": process.pid, "log": log_path,
-             "log_offset": offset, "attempt": attempt, "launched_turn": header.get("turn", "0")},
+             "log_offset": offset, "attempt": attempt, "launched_turn": header.get("turn", "0"), "launching": ""},
             "died",
         )
         raise
@@ -298,6 +319,7 @@ def remember_stuck(record, process, log_path, header, offset, attempt):
                 "attempt": attempt,
                 "launched_turn": header.get("turn", "0"),
                 "stuck": True,
+                "launching": "",
                 "heartbeat": sessions.stamp(),
             }
         )

@@ -359,15 +359,30 @@ def apply_post(
     return header, history.rstrip("\n") + "\n" + post
 
 
-def apply_note(header, history, role, text, now=None, agent=None, session_id=None):
-    """Append a note that takes no turn: the turn, holder and verdict stay as they are."""
+def apply_note(header, history, role, text, now=None, agent=None, session_id=None, key=None):
+    """Append a note that takes no turn: the turn, holder and verdict stay as they are.
+
+    A `key` (`alert`, `crash`) ends the title: `## note · elios · STAMP · alert`.
+    """
     if not text.strip():
         raise ValueError("a note needs text")
     header = dict(header)
     stamp = now_stamp(now)
     header["updated"] = stamp
-    title = f"## note · {signature(role, agent, session_id)} · {stamp}"
+    title = f"## note · {signature(role, agent, session_id)} · {stamp}" + (f" · {key}" if key else "")
     return header, history.rstrip("\n") + f"\n\n{title}\n\n{text.strip()}\n"
+
+
+def keyed_notes(history, key):
+    """[(stamp, author, text)] of the notes whose title ends in `· key`, oldest first."""
+    found = []
+    pattern = re.compile(r"## note · (.+?) · (\d{4}-\d\d-\d\dT[\d:]+Z) · " + re.escape(key) + r"$")
+    for section in re.split(r"(?m)^(?=## )", history):
+        title, _, body = section.partition("\n")
+        match = pattern.match(title.strip())
+        if match:
+            found.append((match.group(2), match.group(1), body.strip()))
+    return found
 
 
 def apply_plan(header, role, now=None, session_id=None, live_holder=""):

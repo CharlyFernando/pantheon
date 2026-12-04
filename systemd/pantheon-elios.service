@@ -3,13 +3,15 @@ Description=Elios, the Pantheon watcher
 Documentation=https://github.com/CharlyFernando/pantheon
 
 [Service]
-ExecStart=/usr/bin/env python3 -I %h/.agents/skills/pantheon/pantheon.py elios
+# `pantheon elios --install` fills @EXEC@ and @PATH@; the agents are found through this PATH.
+Environment="PATH=@PATH@"
+ExecStart=@EXEC@
 # Stopping or restarting Elios leaves the agents it launched running.
 KillMode=process
 Restart=on-failure
 RestartSec=5
-# 4: another Elios already watches this home.
-RestartPreventExitStatus=4
+# 4: another Elios already watches this home. 5: elios.json cannot be read.
+RestartPreventExitStatus=4 5
 
 [Install]
 WantedBy=default.target

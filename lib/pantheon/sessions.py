@@ -46,6 +46,12 @@ def lease_seconds():
     return float(minutes) * 60
 
 
+def max_turn_seconds():
+    """How long one launched attempt may run before Elios cuts it (`[sessions] max_turn_minutes`, 60)."""
+    minutes = store.load_config().get("sessions", {}).get("max_turn_minutes", 60)
+    return float(minutes) * 60
+
+
 def utcnow():
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -246,6 +252,34 @@ def group_alive(pgid):
         if len(fields) > 2 and fields[0] not in ("Z", "X") and fields[2] == str(int(pgid)):
             return True
     return False
+
+
+def groups_of(session_id):
+    """The process groups with a live process that carries PANTHEON_SESSION=`session_id`.
+
+    How a launch that could not save its pid is found again: dispatch gives
+    the variable to everything it starts.
+    """
+    wanted = f"PANTHEON_SESSION={session_id}".encode()
+    found = set()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/environ", "rb") as source:
+                if wanted not in source.read().split(b"\0"):
+                    continue
+            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as source:
+                fields = source.read().rpartition(")")[2].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[0] not in ("Z", "X"):
+            found.add(int(fields[2]))
+    return found
 
 
 def stop_group(pid, grace=5.0, process=None):

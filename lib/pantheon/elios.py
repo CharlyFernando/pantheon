@@ -2,26 +2,41 @@
 
 Each look (`Elios.tick`) goes through every repo and:
 
-1. collects the agents it launched that finished;
-2. keeps the lease of a launched agent whose process still runs: a long turn
-   that runs no Pantheon command does not lose its item;
-3. frees an item whose agent died without posting, or whose session stopped
-   beating, and tells the human;
-4. launches the agent of an approved turn that nobody holds;
-5. tells the human about turns handed to them and steps that became ready.
+1. collects the agents it launched that finished, closing their sessions and
+   capturing their tokens;
+2. cuts an attempt that runs past `[sessions] max_turn_minutes` (60): SIGTERM
+   to its process group, SIGKILL after 10 s, and only once no process of the
+   group remains is the session `died` and the item free;
+3. settles a launch that could not save its pid: dispatch leaves a durable
+   mark before it starts the process, and Elios finds the group by its
+   PANTHEON_SESSION, stops it, clears the mark and launches again;
+4. keeps the lease of a launched agent whose process still runs;
+5. frees an item whose agent died without posting and launches it once more
+   (the conversation is resumed when the agent kept one); the second death
+   hands the turn to the human. Each death leaves a report in the item: the
+   last log lines, `git status --short`, the duration and the cause;
+6. marks an agent unavailable when an attempt ended with a billing, balance,
+   quota or usage-limit warning (`agents.state_path`), hands that turn to the
+   human without spending the retry, and checks the marked agents: at their
+   release time or every `[elios] recheck_minutes`, with a one-word probe;
+7. launches the agent of an approved turn that nobody holds, unless the agent
+   is unavailable: that turn waits, with one notice;
+8. tells the human about turns handed to them and steps that became ready.
 
-Elios launches a turn at most once per approval. A turn that failed, or that
-it had to free, waits for the human: `dispatch` retries it, and so does a new
-`approve`. Elios never approves, posts, or opens an item.
+Every action of Elios leaves a note with the key `alert` in the item, of the
+form "falló X porque Y; decidí Z; sigo", and a desktop notice. `pantheon
+alerts` lists them. Elios never approves, posts, or opens an item.
 
-What it already did lives in `<home>/elios.json`, not in the items. With no
-such file, the first look records the human's pending turns and the ready
-steps without notifying them.
+What it already did lives in `<home>/elios.json`, not in the items; a file
+that exists and cannot be read stops Elios instead of passing for a first
+start. Each start is silent about the turns and steps already pending, but
+launches the approved turns.
 
 Config, all optional:
 
     [elios]
     interval_seconds = 5
+    recheck_minutes = 30
     notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]   # [] disables it
     notify_only = ["repo"]   # repos where Elios watches and notifies but launches nothing
 """
@@ -31,22 +46,35 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import uuid
 
-from . import agents, board, dispatch, plans, sessions, store
+from . import agents, board, dispatch, permissions, plans, sessions, store
 
 ALREADY_RUNNING = 4
+STATE_UNREADABLE = 5
 BEAT_SECONDS = 60
 NOTIFY_TIMEOUT = 10
 STEPS_SHOWN = 5
+TERM_GRACE = 10.0
+LAUNCH_GRACE = 15
+PROBE_TIMEOUT = 120
+LOG_LINES = 15
+LINE_WIDTH = 300
+UNIT = "pantheon-elios.service"
 DEFAULTS = {
     "interval_seconds": 5,
+    "recheck_minutes": 30,
     "notify": ["notify-send", "-a", "Pantheon", "{title}", "{body}"],
     "notify_only": [],
 }
+REQUIRED_STATE = ("tried", "told", "ready")
+OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns")
 BY_HUMAN = re.compile(r"^## turn \d+ · human → ")
 
 
@@ -54,11 +82,18 @@ class AlreadyRunning(Exception):
     """Another Elios watches this home."""
 
 
+class StateError(ValueError):
+    """`elios.json` exists and cannot be read."""
+
+
 def settings():
     merged = {**DEFAULTS, **store.load_config().get("elios", {})}
     for key in ("notify", "notify_only"):
         if not isinstance(merged[key], list) or not all(isinstance(v, str) for v in merged[key]):
             raise ValueError(f"[elios] {key} is a list of strings")
+    minutes = merged["recheck_minutes"]
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        raise ValueError("[elios] recheck_minutes is a positive number")
     return merged
 
 
@@ -84,15 +119,24 @@ def state_path():
 
 
 def load_state():
-    """The saved state, or None when there is none to read."""
+    """The saved state, or None on a first start; StateError when the file exists and cannot be read."""
     try:
         with open(state_path(), encoding="utf-8") as source:
             state = json.load(source)
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
         return None
-    if not isinstance(state, dict) or not all(isinstance(state.get(k), dict) for k in ("tried", "told", "ready")):
-        return None
+    except (OSError, ValueError) as e:
+        raise StateError(f"cannot read {state_path()}: {e}") from e
+    if not isinstance(state, dict) or not all(isinstance(state.get(k), dict) for k in REQUIRED_STATE):
+        raise StateError(f"cannot read {state_path()}: it lacks {', '.join(REQUIRED_STATE)}")
+    for key in OPTIONAL_STATE:
+        if not isinstance(state.setdefault(key, {}), dict):
+            raise StateError(f"cannot read {state_path()}: {key} is not a table")
     return state
+
+
+def empty_state():
+    return {key: {} for key in REQUIRED_STATE + OPTIONAL_STATE}
 
 
 @contextlib.contextmanager
@@ -108,8 +152,8 @@ def single():
 
 
 def attempt_of(header):
-    """What one launch attempt covers: this turn, under this approval."""
-    return f"{header.get('turn', '')}@{header.get('approved', '')}"
+    """What one launch attempt covers: this turn, under this approval (each one has its own id)."""
+    return f"{header.get('turn', '')}@{header.get('approval') or header.get('approved', '')}"
 
 
 def launchable(slug, ref, header, tried, notify_only):
@@ -141,13 +185,101 @@ def preview():
     return lines
 
 
+def duration_text(record):
+    began = sessions.parse_stamp(record.get("launched")) or sessions.parse_stamp(record.get("started"))
+    ended = sessions.parse_stamp(record.get("ended")) or sessions.utcnow()
+    if began is None:
+        return "desconocida"
+    seconds = max(0, int((ended - began).total_seconds()))
+    return f"{seconds // 60} min {seconds % 60} s"
+
+
+def useful_lines(text):
+    """The lines an agent wrote, without the two header lines dispatch adds to every attempt."""
+    return [
+        line.rstrip()
+        for line in text.splitlines()
+        if line.strip() and not line.startswith("===== ") and not line.startswith("$ ")
+    ]
+
+
+def crash_report(record, cause, log_text):
+    """The text of the report a dead attempt leaves in its item; it states what the log lacks."""
+    lines = useful_lines(log_text)[-LOG_LINES:]
+    if lines:
+        shown = "\n".join("    " + line[:LINE_WIDTH] for line in lines)
+    elif record.get("agent") == "claude":
+        shown = (
+            "    (sin líneas útiles: Claude corre con --output-format json y escribe su resultado solo al terminar, "
+            "así que un intento colgado o cortado deja el log vacío)"
+        )
+    else:
+        shown = "    (sin líneas útiles: el agente no escribió nada en el log de este intento)"
+    status = store.git(record.get("cwd"), "status", "--short") if record.get("cwd") else None
+    changes = "\n".join("    " + line for line in status.splitlines()) if status else "    (sin cambios)"
+    if status is None:
+        changes = "    (no se pudo leer: el worktree no existe o git falló)"
+    return (
+        f"Informe de caída de {record.get('role')} con {record.get('agent')} "
+        f"(sesión {record['id']}, intento {record.get('attempt', 1)})\n\n"
+        f"- causa: {cause}\n"
+        f"- duración: {duration_text(record)}\n"
+        f"- log: {record.get('log') or '(ninguno)'}\n\n"
+        f"Últimas líneas del log:\n\n{shown}\n\n"
+        f"git status --short del worktree:\n\n{changes}"
+    )
+
+
+def unit_text():
+    """The systemd user unit, with this installation's command and the PATH of the shell that installs it."""
+    with open(os.path.join(agents.SKILL_DIR, "systemd", UNIT), encoding="utf-8") as source:
+        template = source.read()
+
+    def quoted(value):
+        value = value.replace("%", "%%").replace("$", "$$").replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{value}"' if any(c in value for c in " \t\"'\\") else value
+
+    command = ["/usr/bin/env", *shlex.split(permissions.command()), "elios"]
+    path = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin").replace("%", "%%")
+    return template.replace("@EXEC@", " ".join(quoted(part) for part in command)).replace("@PATH@", path)
+
+
+def unit_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "systemd", "user", UNIT)
+
+
+def systemctl(*args):
+    return subprocess.run(("systemctl", "--user", *args), capture_output=True, text=True, check=False)
+
+
+def install():
+    """Write the user unit and enable it; the lines to print. ValueError says what to run by hand."""
+    path = unit_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    store.write_text(path, unit_text())
+    lines = [f"wrote {path}"]
+    for args in (("daemon-reload",), ("enable", "--now", "pantheon-elios")):
+        try:
+            result = systemctl(*args)
+        except OSError as e:
+            raise ValueError(f"{path} is written; run `systemctl --user {' '.join(args)}` yourself: {e}") from e
+        if result.returncode:
+            raise ValueError(
+                f"{path} is written; `systemctl --user {' '.join(args)}` failed: {(result.stderr or result.stdout).strip()}"
+            )
+        lines.append(f"systemctl --user {' '.join(args)}")
+    return lines
+
+
 class Elios:
     def __init__(self):
         saved = load_state()
-        self.baseline = saved is None
-        self.state = saved or {"tried": {}, "told": {}, "ready": {}}
-        self.saved = None if self.baseline else json.dumps(self.state, sort_keys=True)
+        self.baseline = True
+        self.state = saved or empty_state()
+        self.saved = None if saved is None else json.dumps(self.state, sort_keys=True)
         self.errors = {}
+        self.stuck = set()
 
     def save(self):
         text = json.dumps(self.state, sort_keys=True)
@@ -169,11 +301,13 @@ class Elios:
     def tick(self):
         dispatch.reap()
         if self.baseline:
-            # Recorded before acting, so a restart in between does not repeat this.
             self.tell()
             self.baseline = False
             self.save()
         notify_only = settings()["notify_only"]
+        self.guarded("overdue attempts", self.cut_overdue)
+        self.guarded("uncertain launches", self.settle_uncertain_launches)
+        self.guarded("unavailable agents", self.review_agents)
         for slug, name, header, _ in store.items(store.repos()):
             if header.get("holder"):
                 self.guarded(f"holder of {slug}/{name}", self.watch_holder, slug, name, header)
@@ -184,8 +318,11 @@ class Elios:
 
     def tell(self):
         found = store.items(store.repos())
+        notify_only = settings()["notify_only"]
         for slug, name, header, history in found:
             self.guarded(f"turn of {slug}/{name}", self.tell_turn, f"{slug}/{name}", header, history)
+            if slug in notify_only:
+                self.guarded(f"agent turn of {slug}/{name}", self.tell_agent_turn, f"{slug}/{name}", header)
             if header.get("kind") == "plan":
                 pairs = [(n, h) for s, n, h, _ in found if s == slug]
                 self.guarded(f"steps of {slug}/{name}", self.tell_ready, f"{slug}/{name}", header, pairs)
@@ -193,57 +330,315 @@ class Elios:
     def watch_holder(self, slug, name, header):
         """Beat for a launched agent that still runs; free the item of a dead session."""
         holder = header["holder"]
+        ref = f"{slug}/{name}"
         record = sessions.settle(sessions.load(holder))
-        if record and record.get("state") == "active" and record.get("pid") and sessions.running(record):
+        active = bool(record and record.get("state") == "active")
+        if active and record.get("pid") and sessions.running(record):
             if record.get("mode") == "headless":
                 beat = sessions.parse_stamp(record.get("heartbeat"))
                 limit = min(BEAT_SECONDS, sessions.lease_seconds() / 3)
                 if beat is None or (sessions.utcnow() - beat).total_seconds() >= limit:
                     sessions.touch(record)
                 return
+        if active and record.get("launching") and not record.get("pid"):
+            return
         if sessions.holder_alive(header):
             return
         with store.locked(slug):
             current, history = store.read(slug, name)
             if current.get("holder") != holder or sessions.holder_alive(current):
                 return
-            record = sessions.settle(sessions.load(holder))
+            record = sessions.load(holder)
             died = bool(record and record.get("mode") == "headless" and record.get("state") == "died")
-            # Saved before the item is freed, so a restart in between cannot relaunch it.
             if current.get("approved"):
-                self.state["tried"][f"{slug}/{name}"] = attempt_of(current)
+                self.state["tried"][ref] = attempt_of(current)
                 self.save()
             current["holder"] = ""
             store.write(slug, name, current, history)
-        role = current.get("next", "")
-        retry = f" Retry: pantheon dispatch {slug}/{name}" if current.get("approved") else ""
         if died:
-            notify(
-                f"{slug}/{name}: {role} died",
-                f"{record['agent']} [{holder}] ended without posting. Log: {record.get('log') or '(none)'}.{retry}",
+            self.after_death(slug, name, current, record)
+        else:
+            role = current.get("next", "")
+            self.alert(
+                slug,
+                name,
+                f"la sesión {holder} de {role}",
+                "dejó de responder y su lease venció",
+                "liberar el ítem; el turno espera al humano",
+                title=f"{ref}: {role} lease expired",
+            )
+
+    def after_death(self, slug, name, header, record):
+        """A launched attempt ended without posting: report it, then retry once, hand over, or mark the agent."""
+        ref = f"{slug}/{name}"
+        role = header.get("next", "")
+        agent = record.get("agent", "")
+        cause = record.get("cause") or "el proceso terminó sin postear"
+        text = agents.read_log(record.get("log"), record.get("log_offset", 0))
+        self.note(slug, name, crash_report(record, cause, text), "crash")
+        failed = f"el intento {record.get('attempt', 1)} de {role} con {agent} ({record['id']})"
+        warning = agents.detect_billing(agent, text)
+        if warning:
+            cause_text, until = warning
+            agents.mark_unavailable(agent, cause_text, until, record.get("model", ""))
+            self.hand_to_human(slug, name, f"{agent} sin saldo o cuota")
+            hours = f" hasta {until}" if until else ""
+            self.alert(
+                slug,
+                name,
+                failed,
+                f"{agent} avisó de saldo o cuota agotados ({cause_text})",
+                f"marcar {agent} no disponible{hours} y pasar el turno al humano sin gastar el reintento",
+            )
+            return
+        if not header.get("approved"):
+            self.alert(slug, name, failed, cause, "dejar el ítem libre: ya no está aprobado")
+            return
+        attempt = attempt_of(header)
+        book = self.state["uncertain"] if record.get("uncertain") else self.state["retried"]
+        spent = book.get(ref) == attempt
+        book[ref] = attempt
+        if not spent:
+            self.state["tried"].pop(ref, None)
+        self.save()
+        if spent:
+            self.hand_to_human(slug, name, f"el intento de {role} cayó dos veces")
+            self.alert(
+                slug,
+                name,
+                failed,
+                cause,
+                "no relanzar más y pasar el turno al humano",
+                title=f"{ref}: {role} died again",
             )
         else:
-            notify(f"{slug}/{name}: {role} lease expired", f"Session {holder} stopped responding; the item is free.{retry}")
+            decided = "limpiar la marca y relanzarlo sin gastar el reintento" if record.get("uncertain") else "relanzarlo una vez"
+            self.alert(slug, name, failed, cause, decided, title=f"{ref}: {role} died, retrying")
+
+    def hand_to_human(self, slug, name, reason):
+        """Give the turn to the human with `reason`; the turn number stays, and the notice goes with the alert."""
+        with store.locked(slug):
+            header, history = store.read(slug, name)
+            if header.get("next") == "human" or header.get("holder"):
+                return
+            header.update(next="human", reason=reason, updated=board.now_stamp())
+            store.write(slug, name, header, history)
+        self.state["told"][f"{slug}/{name}"] = header.get("turn", "0")
+        self.save()
+
+    def note(self, slug, name, text, key):
+        try:
+            with store.locked(slug):
+                header, history = store.read(slug, name)
+                header, history = board.apply_note(header, history, "elios", text, key=key)
+                store.write(slug, name, header, history)
+        except (OSError, ValueError) as e:
+            log(f"could not write the {key} note of {slug}/{name}: {e}")
+
+    def alert(self, slug, name, failed, because, decided, title=None):
+        """Leave the `alert` note of an action of Elios and send the desktop notice."""
+        text = f"falló {failed} porque {because}; decidí {decided}; sigo"
+        self.note(slug, name, text, "alert")
+        notify(title or f"{slug}/{name}: alert", text)
+
+    def cut_overdue(self):
+        """Stop the launched attempts that run past `[sessions] max_turn_minutes`."""
+        limit = sessions.max_turn_seconds()
+        for record in sessions.every():
+            if (
+                record.get("mode") != "headless"
+                or record.get("state") != "active"
+                or not record.get("pid")
+                or not sessions.running(record)
+            ):
+                continue
+            began = sessions.parse_stamp(record.get("launched")) or sessions.parse_stamp(record.get("started"))
+            if began is not None and (sessions.utcnow() - began).total_seconds() > limit:
+                self.guarded(f"cut of {record['id']}", self.cut, record, limit)
+
+    def cut(self, record, limit):
+        """SIGTERM to the group, SIGKILL after TERM_GRACE, and the session closes only once nothing of it remains."""
+        process = next((p for p in dispatch.children if p.pid == record["pid"]), None)
+        slug, name = record.get("repo", ""), record.get("item", "")
+        minutes = f"{limit / 60:g}"
+        if not sessions.stop_group(record["pid"], grace=TERM_GRACE, process=process):
+            if record["id"] not in self.stuck:
+                self.stuck.add(record["id"])
+                why = f"el grupo {record['pid']} sigue vivo tras SIGTERM y SIGKILL, o no pude señalarlo"
+                if slug and name:
+                    self.alert(slug, name, f"cortar {record['id']}", why, "mantener el ítem tomado y reintentar en la próxima pasada")
+                else:
+                    notify(f"{record['id']}: cannot cut", why)
+            return
+        cause = f"pasó de max_turn_minutes ({minutes} min): SIGTERM al grupo, SIGKILL a los {TERM_GRACE:g} s si no cedía"
+        closed = sessions.settle({**(sessions.load(record["id"]) or record), "cause": cause})
+        if closed.get("state") == "finished" and slug and name:
+            self.alert(slug, name, f"{record['id']} siguió vivo tras postear", cause, "cortarlo; el turno ya había avanzado")
+
+    def settle_uncertain_launches(self):
+        """Resolve the launches that left a mark but never saved a pid."""
+        for record in sessions.every():
+            if record.get("state") != "active" or not record.get("launching") or record.get("pid"):
+                continue
+            marked = sessions.parse_stamp(record["launching"])
+            if marked is None or (sessions.utcnow() - marked).total_seconds() >= LAUNCH_GRACE:
+                self.guarded(f"launch of {record['id']}", self.settle_uncertain, record)
+
+    def settle_uncertain(self, record):
+        groups = sessions.groups_of(record["id"])
+        if not all([sessions.stop_group(group, grace=TERM_GRACE) for group in sorted(groups)]):
+            if record["id"] not in self.stuck:
+                self.stuck.add(record["id"])
+                notify(f"{record.get('repo')}/{record.get('item')}: launch unresolved", f"could not stop the processes of {record['id']}")
+            return
+        found = f"encontré y detuve los grupos {sorted(groups)}" if groups else "no encontré ningún proceso"
+        cause = f"el lanzamiento no guardó su pid ({found}); marca limpiada"
+        sessions.close({**(sessions.load(record["id"]) or record), "launching": "", "uncertain": True, "cause": cause}, "died")
 
     def launch(self, slug, name, header, notify_only):
         ref = f"{slug}/{name}"
-        # A holder set since the first pass is that pass's to judge, on the next look.
-        if header.get("holder") or not launchable(slug, ref, header, self.state["tried"], notify_only):
+        if header.get("holder"):
+            return
+        if not launchable(slug, ref, header, self.state["tried"], notify_only):
             return
         try:
             message = dispatch.run(slug, name)
         except dispatch.Busy:
-            return  # the previous process is still closing; the next look tries again
+            return
+        except dispatch.Unavailable as e:
+            self.wait_for_agent(slug, name, header, e)
+            return
         except (dispatch.Refused, ValueError, OSError) as e:
-            message, title = str(e), f"{ref}: could not launch {header.get('next')}"
-        else:
-            title = f"{ref}: join as {header.get('next')}" if message.startswith(dispatch.MANUAL) else ""
+            self.state["tried"][ref] = attempt_of(header)
+            self.save()
+            role = header.get("next")
+            self.alert(
+                slug, name, f"lanzar {role}", str(e), "dejar el turno esperando al humano", title=f"{ref}: could not launch {role}"
+            )
+            return
         self.state["tried"][ref] = attempt_of(header)
         self.save()
-        if title:
-            notify(title, message)
+        if message.startswith(dispatch.MANUAL):
+            notify(f"{ref}: join as {header.get('next')}", message)
         else:
             log(message)
+
+    def wait_for_agent(self, slug, name, header, why):
+        ref = f"{slug}/{name}"
+        agent = agents.parse_cast(header.get("cast", ""))[header["next"]][0]
+        key = f"{attempt_of(header)}|{agent}"
+        if self.state["waiting"].get(ref) == key:
+            return
+        self.state["waiting"][ref] = key
+        self.save()
+        self.alert(
+            slug,
+            name,
+            f"lanzar {header['next']} con {agent}",
+            str(why),
+            "esperar a que el agente vuelva a estar disponible; el turno se lanza solo",
+            title=f"{ref}: waiting for {agent}",
+        )
+
+    def tell_agent_turn(self, ref, header):
+        """A notify-only repo: tell the human, once per turn, that an agent's turn is ready to launch."""
+        if not (header.get("approved") and header.get("next") in agents.parse_cast(header.get("cast", ""))):
+            return
+        if sessions.holder_alive(header) or self.state["agent_turns"].get(ref) == attempt_of(header):
+            return
+        self.state["agent_turns"][ref] = attempt_of(header)
+        if self.baseline:
+            return
+        agent, model = agents.parse_cast(header["cast"])[header["next"]]
+        who = f"{agent}:{model}" if model else agent
+        notify(f"{ref}: {header['next']} turn", f"{who} is up; launch it with: pantheon dispatch {ref}")
+
+    def review_agents(self):
+        """Clear the agents that are back: a session of theirs ended well, or a probe answered."""
+        for agent, entry in agents.unavailable().items():
+            self.guarded(f"agent {agent}", self.review_agent, agent, entry)
+
+    def review_agent(self, agent, entry):
+        since = agents.parse_stamp(entry.get("since"))
+        for record in sessions.every():
+            ended = sessions.parse_stamp(record.get("ended"))
+            if record.get("agent") == agent and record.get("state") == "finished" and ended and since and ended > since:
+                return self.recover(agent, f"la sesión {record['id']} terminó bien")
+        if not agents.probe_due(entry, settings()["recheck_minutes"]):
+            return
+        answered, output = self.probe(agent, entry)
+        if answered:
+            return self.recover(agent, "respondió a la prueba mínima")
+        warning = agents.detect_billing(agent, output)
+        agents.update_unavailable(
+            agent,
+            checked=agents.stamp(),
+            until=warning[1] if warning else "",
+            cause=warning[0] if warning else entry.get("cause", ""),
+        )
+
+    def probe(self, agent, entry):
+        """Launch the agent once with a one-word prompt, in an empty directory, with no tools."""
+        spec = agents.definition(agent)
+        template = spec["launch"]
+        agents.check_template(template, f"[agents.{agent}] launch")
+        harness = str(uuid.uuid4()) if any("{session}" in part for part in template) else ""
+        with tempfile.TemporaryDirectory(prefix="pantheon-probe-") as scratch:
+            values = {"sandbox": "read-only", "board": "", "writable": "", "settings": ""}
+            if any("{settings}" in part for part in template):
+                values["settings"] = os.path.join(scratch, "settings.json")
+                store.write_text(
+                    values["settings"],
+                    json.dumps(
+                        {
+                            "attribution": permissions.NO_ATTRIBUTION,
+                            "permissions": {"allow": [], "deny": ["Bash", "Edit", "Write", "Read", "WebFetch"]},
+                        }
+                    ),
+                )
+            command = agents.argv(template, "ok", harness, entry.get("model") or spec.get("model", ""), **values)
+            env = dispatch.environment(spec, "")
+            env.pop("PANTHEON_SESSION", None)
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=scratch,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    start_new_session=True,
+                )
+            except OSError as e:
+                return False, str(e)
+            try:
+                output, _ = process.communicate(timeout=PROBE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                sessions.stop_group(process.pid, grace=2.0, process=process)
+                process.communicate()
+                return False, "timeout"
+            sessions.stop_group(process.pid, grace=2.0)
+            return process.returncode == 0 and not agents.detect_billing(agent, output), output
+
+    def recover(self, agent, why):
+        agents.clear_unavailable(agent)
+        waiting = [ref for ref, key in self.state["waiting"].items() if key.endswith(f"|{agent}")]
+        for ref in waiting:
+            del self.state["waiting"][ref]
+        self.save()
+        notify(f"agent {agent} is available", f"{why}; the turns that waited for it launch now")
+        for ref in waiting:
+            slug, _, name = ref.partition("/")
+            self.alert(
+                slug,
+                name,
+                f"lanzar con {agent}",
+                "estaba sin saldo o cuota",
+                f"relanzar el turno: {agent} volvió ({why})",
+                title=f"{ref}: {agent} is back",
+            )
 
     def tell_turn(self, ref, header, history):
         """Tell the human, once per turn, that it is theirs; not when they left it there."""

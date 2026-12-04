@@ -28,6 +28,7 @@ HEADER_KEYS = (
     "flow",
     "cast",
     "approved",
+    "approval",
     "turn",
     "next",
     "holder",

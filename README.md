@@ -254,12 +254,31 @@ Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
   turno y aprobación**.
 - Mantiene vigente la sesión de un agente lanzado sin interfaz mientras tenga
   el ítem tomado y su proceso siga corriendo, aunque el turno sea largo.
-- Si un agente termina sin publicar, o vence la sesión que tenía un ítem,
-  libera el ítem y avisa. No reintenta: lo hace el humano con
-  `pantheon dispatch ITEM` o con un nuevo `approve`.
+- Cierra la sesión de un agente cuando su proceso termina (`finished` o
+  `died`) y captura sus tokens en esa misma pasada.
+- Si un intento termina sin publicar, deja un informe en el ítem (últimas
+  líneas del log, `git status --short`, duración y causa) y lo relanza **una
+  vez**, retomando la conversación si el agente la guardó. Si el segundo
+  también cae, el turno pasa al humano.
+- Un intento que pasa de `[sessions] max_turn_minutes` (60) se corta: SIGTERM
+  al grupo, SIGKILL a los 10 s, y solo cuando no queda ningún proceso del
+  grupo la sesión queda `died` y el ítem libre.
+- Un lanzamiento que no pudo guardar su pid deja una marca; Elios detiene lo
+  que quede del grupo, la limpia y relanza, sin comando humano.
+- Si un intento sale con un aviso de saldo, cuota o límite de uso, marca ese
+  agente no disponible en `<home>/agents-state.json`, avisa y pasa el turno
+  al humano sin gastar el reintento. Nada se lanza a un agente marcado: sus
+  turnos esperan con un solo aviso. Elios lo prueba (prompt de una palabra, sin
+  herramientas) a la hora de liberación o cada `[elios] recheck_minutes` (30),
+  y también lo reactiva si otra sesión suya termina bien. Los patrones están
+  en `agents.py`, con mensajes documentados y no capturados de una cuenta real.
+- Cada acción deja una nota `alert` («falló X porque Y; decidí Z; sigo») y un
+  aviso de escritorio; `pantheon alerts` las lista.
 - Avisa cuando un turno pasa al humano, cuando un agente debe unirse
-  manualmente, cuando un lanzamiento falla y cuando un paso de un plan
-  aprobado queda listo.
+  manualmente (y, en `notify_only`, cuando le toca a un agente) y cuando un
+  paso de un plan aprobado queda listo. Al arrancar no avisa de lo ya pendiente.
+- Un `elios.json` ilegible detiene a Elios (código 5) en vez de pasar por un
+  primer arranque. Cada aprobación lleva un id propio (`approval`).
 
 Elios nunca aprueba, publica ni abre ítems. En su primera ejecución registra
 los turnos y pasos ya pendientes sin avisar de ellos, pero **sí lanza los
@@ -276,15 +295,12 @@ agentes en él.
 Para instalarlo como servicio de usuario de systemd:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-ln -s ~/.agents/skills/pantheon/systemd/pantheon-elios.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now pantheon-elios
+pantheon elios --install       # una vez: escribe la unidad con tu PATH y la activa
 journalctl --user -u pantheon-elios -f
 ```
 
-Los agentes se lanzan con el `PATH` del servicio
-(`systemctl --user show-environment`), que debe incluir sus ejecutables.
+La unidad lleva el `PATH` del shell que la instala, para que el servicio
+encuentre los ejecutables de los agentes.
 
 Detener o reiniciar el servicio no detiene a los agentes ya lanzados. Para
 que un ítem no lance más turnos, usa `pantheon revoke ITEM`. Solo puede haber
@@ -306,7 +322,8 @@ un Elios por directorio de datos; un segundo termina con el código 4.
 | `approve ITEM` | Aprueba el ítem para dispatch con su reparto (`--cast`, `--dispatch`) |
 | `dispatch ITEM` | Lanza al agente del turno actual (`--dry-run`) |
 | `revoke ITEM` | Retira la aprobación |
-| `elios` | Vigila los boards (`--once`, `--interval`, `--dry-run`) |
+| `elios` | Vigila los boards (`--once`, `--interval`, `--dry-run`, `--install`) |
+| `alerts [ITEM]` | Lista las notas `alert` de Elios |
 | `join [ITEM]` | Inicia una sesión con un rol, un agente y un modelo |
 | `claim` / `release ITEM` | Toma o libera un ítem |
 | `heartbeat` / `leave SESSION` | Mantiene viva o cierra una sesión |
@@ -331,6 +348,8 @@ Archivo opcional en `~/.config/pantheon/config.toml`:
 # Tiempo sin heartbeat tras el cual una sesión se considera vencida.
 [sessions]
 lease_minutes = 30
+# Un intento que pasa de esto se corta y se relanza una vez.
+max_turn_minutes = 60
 
 # Dónde crea `init --new-worktree` el worktree de cada ítem.
 [worktrees]
@@ -363,6 +382,8 @@ allow = ["Bash(make test *)"]
 
 [elios]
 interval_seconds = 5
+# Cada cuántos minutos se prueba un agente sin saldo cuyo aviso no dio hora de liberación.
+recheck_minutes = 30
 # Comando de aviso. Marcadores: {title} {body}. Una lista vacía lo desactiva.
 notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]
 # Repositorios en los que Elios vigila y avisa, pero no lanza agentes.

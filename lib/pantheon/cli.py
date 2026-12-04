@@ -7,6 +7,7 @@ the current repo, or at every repo outside git or with `--all`.
 
 import argparse
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -254,6 +255,7 @@ def cmd_approve(args):
             raise Failure(e) from e
         header["cast"] = agents.format_cast(cast)
         header["approved"] = board.now_stamp()
+        header["approval"] = secrets.token_hex(4)
         header, history = board.apply_note(header, history, "human", f"Approved for dispatch. Cast: {header['cast']}")
         store.write(slug, item, header, history)
     print(f"approved {slug}/{item}: {header['cast']}")
@@ -268,6 +270,7 @@ def cmd_revoke(args):
     with store.locked(slug):
         header, history = read_existing(slug, item)
         header["approved"] = ""
+        header["approval"] = ""
         header, history = board.apply_note(header, history, "human", "Dispatch approval revoked.")
         store.write(slug, item, header, history)
     print(f"revoked {slug}/{item}")
@@ -291,15 +294,38 @@ def cmd_dispatch(args):
 
 def cmd_elios(args):
     human_only("elios")
-    if args.dry_run:
-        lines = elios.preview()
-        print("\n".join(lines) if lines else "nothing to launch")
+    if args.install:
+        try:
+            print("\n".join(elios.install()))
+        except (ValueError, OSError) as e:
+            raise Failure(e) from e
         return 0
     try:
+        if args.dry_run:
+            lines = elios.preview()
+            print("\n".join(lines) if lines else "nothing to launch")
+            return 0
         elios.serve(once=args.once, interval=args.interval)
     except elios.AlreadyRunning as e:
         print(f"error: {e}", file=sys.stderr)
         return elios.ALREADY_RUNNING
+    except (elios.StateError, agents.StateError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return elios.STATE_UNREADABLE
+    return 0
+
+
+def cmd_alerts(args):
+    """The `alert` notes of every item in scope, oldest first."""
+    rows = []
+    for slug, name, _, history in store.items(scope(args)):
+        if args.item and args.item not in (name, f"{slug}/{name}"):
+            continue
+        rows += [(stamp, f"{slug}/{name}", author, text) for stamp, author, text in board.keyed_notes(history, "alert")]
+    for stamp, ref, author, text in sorted(rows):
+        print(f"{stamp}  {ref}  {author}: {text}")
+    if not rows:
+        print("no alerts")
     return 0
 
 
@@ -916,7 +942,13 @@ def parser():
     watcher.add_argument("--once", action="store_true", help="look once and exit")
     watcher.add_argument("--interval", type=float, help="seconds between looks (default: [elios] interval_seconds, 5)")
     watcher.add_argument("--dry-run", action="store_true", help="print the turns it would launch now, and change nothing")
+    watcher.add_argument("--install", action="store_true", help="write the systemd user unit with this PATH and enable it")
     watcher.set_defaults(run=cmd_elios)
+
+    alerts = commands.add_parser("alerts", parents=[common], help="what Elios did and why: its `alert` notes")
+    alerts.add_argument("item", nargs="?", help="one item; default: every item in scope")
+    alerts.add_argument("--all", action="store_true", help="every repo")
+    alerts.set_defaults(run=cmd_alerts)
 
     claim = commands.add_parser("claim", parents=[common, actor], help="hold an item whose turn is yours")
     claim.add_argument("item")
