@@ -187,15 +187,41 @@ def cmd_init(args):
         raise Failure("items are opened by the human or an orchestrator")
     if record and (args.kind == "plan" or args.plan is None):
         raise Failure("an orchestrator opens the steps of its plan: --plan PLAN --step N")
+    if record:
+        refuse_step_overrides(args)
     store.repo_dir(slug, common)
     try:
-        return open_item(args, slug, common, role, record)
+        opened = open_item(args, slug, common, role, record)
     except StepRefused as e:
         orchestrator.alert(
             slug, args.plan, record, f"abrir el paso {args.step} como {args.item}", str(e),
             "no crear nada: ni rama, ni carpeta, ni ítem", author=role,
         )
         raise
+    if record:
+        orchestrator.alert(
+            slug, args.item, record, f"el paso {args.step} de {args.plan} sin ítem",
+            "sus dependencias están terminadas", f"abrirlo como {args.item}: {opened}",
+        )
+    return 0
+
+
+STEP_OVERRIDES = {
+    "ignore_needs": "--ignore-needs",
+    "branch": "--branch",
+    "worktree": "--worktree",
+    "base": "--base",
+    "flow": "--flow",
+}
+
+
+def refuse_step_overrides(args):
+    """An orchestrator opens a step as the plan says: no option that skips its needs, its base or its flow."""
+    used = [flag for name, flag in STEP_OVERRIDES.items() if getattr(args, name, None)]
+    if used:
+        raise Failure(
+            f"{', '.join(used)} change what the approved plan fixes; only the human opens a step with them"
+        )
 
 
 def step_merges(slug, plan_name, step, pairs, steps):
@@ -218,7 +244,7 @@ def open_item(args, slug, common, role, record):
             header = board.new_plan(args.item, slug, args.title, args.max_rounds, flow=args.flow)
             store.write(slug, args.item, header, f"\n# {args.item}\n")
             print(f"{slug}/{args.item}")
-            return 0
+            return ""
         if (args.plan is None) != (args.step is None):
             raise Failure("--plan and --step go together")
         if args.step is not None and args.step < 1:
@@ -274,10 +300,11 @@ def open_item(args, slug, common, role, record):
             description = plans.step_text(text, args.step) if text else ""
             merges = step_merges(slug, args.plan, args.step, pairs, steps)
         cwd = os.getcwd()
+        base_used = ""
         if args.new_worktree or (mandate and not args.worktree and not args.branch):
-            base = args.base or (mandate or {}).get("base") or "HEAD"
+            base_used = args.base or (mandate or {}).get("base") or "HEAD"
             try:
-                worktree, branch = new_worktree(slug, args.item, args.branch, base, common, merges)
+                worktree, branch = new_worktree(slug, args.item, args.branch, base_used, common, merges)
             except worktrees.Refused as e:
                 if mandate:
                     raise StepRefused(e) from e
@@ -307,7 +334,8 @@ def open_item(args, slug, common, role, record):
             )
         store.write(slug, args.item, header, history)
     print(f"{slug}/{args.item}")
-    return 0
+    merged = ", ".join(label for _, label in merges) or "ninguna dependencia"
+    return f"rama {branch} en {header['worktree']}, desde {base_used or 'la rama actual'}, con merge de {merged}"
 
 
 def new_worktree(slug, item, branch, base, common, merges=()):
@@ -676,6 +704,8 @@ def cmd_note(args):
     with store.locked(slug):
         header, history = read_existing(slug, item)
         try:
+            if role == "orchestrator":
+                orchestrator.require(slug, header, record)
             header, history = board.apply_note(
                 header,
                 history,
@@ -685,9 +715,15 @@ def cmd_note(args):
                 session_id=record["id"] if record else None,
                 key=args.key,
             )
-        except ValueError as e:
+        except (PermissionError, ValueError) as e:
             raise Failure(e) from e
         store.write(slug, item, header, history)
+    if role == "orchestrator":
+        first = short(text.strip().splitlines()[0], 80)
+        orchestrator.alert(
+            slug, item, record, f"el próximo turno de {item}", "le faltaba una instrucción del orquestador",
+            f"dejar la nota «{first}», que entra en el prompt de cada rol que se lance después",
+        )
     print(f"note on {slug}/{item}")
     return 0
 
@@ -1092,10 +1128,10 @@ def cmd_batch(args):
     pairs = [(n, h) for _, n, h, _ in store.items([slug])]
     opened = plans.step_items(name, pairs)
     if args.item:
-        chosen = [(n, h) for n, h in pairs if n in args.item]
+        chosen = [(n, h) for n, h in pairs if n in args.item and h.get("plan") == name]
         missing = sorted(set(args.item) - {n for n, _ in chosen})
         if missing:
-            raise Failure(f"no item {', '.join(missing)}")
+            raise Failure(f"{', '.join(missing)}: not a step of {name}")
     else:
         chosen = [opened[step] for step in sorted(opened) if plans.finished(opened[step][1])]
     branches = [(n, h["branch"]) for n, h in chosen if h.get("branch")]
@@ -1110,6 +1146,12 @@ def cmd_batch(args):
             agent=record["agent"] if record else None, session_id=record["id"] if record else None, key="batch",
         )
         store.write(slug, name, current, history)
+    if record:
+        tested = ", ".join(item for item, _ in branches)
+        orchestrator.alert(
+            slug, name, record, f"la tanda {tested} sin probar junta", "hay que ver que sus ramas conviven",
+            f"probarlas en un clon temporal: {'pasó' if passed else 'falló'}, detalle en la nota batch",
+        )
     print(text)
     return 0 if passed else 1
 

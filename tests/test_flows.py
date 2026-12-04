@@ -149,14 +149,14 @@ class FlowCli(Env):
         self.assertIn("only the human redirects", wrong.stderr)
         self.assertEqual(self.cli(self.alpha, "join", "--role", "qa", "--agent", "claude").returncode, 2)
 
-    def test_the_orchestrator_leaves_notes_without_taking_the_turn(self):
+    def test_the_orchestrator_cannot_write_on_an_item_outside_a_mandate(self):
         self.ok(self.alpha, "init", "A-1")
         orchestrator = self.join(self.alpha, "orchestrator")
-        self.ok(self.alpha, "note", "A-1", "--session", orchestrator, "-m", "DECISIÓN: ¿qa o no?")
+        refused = self.cli(self.alpha, "note", "A-1", "--session", orchestrator, "-m", "DECISIÓN: ¿qa o no?")
+        self.assertIn("no approved plan with an orchestrator", refused.stderr)
         header, history = store.read("alpha", "A-1")
         self.assertEqual((header["turn"], header["next"]), ("0", "coder"))
-        self.assertIn(f"## note · orchestrator@claude [{orchestrator}]", history)
-        self.ok(self.alpha, "note", "A-1", "--role", "human", "-m", "sí, con qa")
+        self.assertNotIn("## note · orchestrator", history)
         self.assertEqual(self.cli(self.alpha, "post", "A-1", "--session", orchestrator, "-m", description("x")).returncode, 1)
 
     def test_every_role_has_a_contract(self):

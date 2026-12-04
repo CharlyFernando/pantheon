@@ -232,11 +232,17 @@ class Approval(Mandate):
         self.assertEqual(self.header("S-1").get("approved", ""), "")
         stranger = self.join(self.alpha, "orchestrator", agent="fake", model="other")
         self.assertIn("names fake:orch", self.cli(self.alpha, "approve", "S-1", "--session", stranger).stderr)
-        self.assertIn("names fake:orch", self.cli(self.alpha, "init", "S-2", "--plan", "P", "--step", "2", "--session", stranger, "--ignore-needs").stderr)
+        self.assertIn("names fake:orch", self.cli(self.alpha, "init", "S-2", "--plan", "P", "--step", "2", "--session", stranger).stderr)
         self.ok(self.alpha, "approve", "S-1", "--session", session, "--cast", "coder=fake:low", "--cast", "qa=fake:check")
         self.assertEqual(self.header("S-1")["cast"], "coder=fake:low reviewer=fake:check qa=fake:check")
-        self.assertEqual(len(self.alerts("S-1")), 1)
-        self.assertRegex(self.alerts("S-1")[0], r"^falló el paso 1 de P sin aprobar porque .*; decidí aprobarlo con el reparto de la regla .*; sigo$")
+        self.assertEqual(len(self.alerts("S-1")), 2, "opening and approving each leave an alert")
+        self.assertIn("decidí abrirlo como S-1", self.alerts("S-1")[0])
+        for flag in (("--ignore-needs",), ("--branch", "x"), ("--worktree", "/tmp"), ("--base", "HEAD"), ("--flow", "coder")):
+            refused = self.cli(self.alpha, "init", "S-2", "--plan", "P", "--step", "2", "--session", session, *flag)
+            self.assertIn("only the human", refused.stderr)
+        self.assertFalse(os.path.exists(store.item_path("alpha", "S-2")))
+        self.assertIn("names fake:orch", self.cli(self.alpha, "note", "S-1", "--session", stranger, "-m", "x").stderr)
+        self.assertRegex(self.alerts("S-1")[1], r"^falló el paso 1 de P sin aprobar porque .*; decidí aprobarlo con el reparto de la regla .*; sigo$")
         self.assertIn("orchestrator", self.ok(self.alpha, "alerts", "S-1"))
         coder = self.join(self.alpha, "coder", agent="fake", model="x")
         self.assertEqual(self.cli(self.alpha, "init", "S-2", "--session", coder).returncode, 1)
@@ -256,7 +262,8 @@ class Steps(Mandate):
 
     def test_a_merge_conflict_between_dependencies_is_refused_without_leaving_anything(self):
         session = self.mandate_plan()
-        opened = [self.open_step(session, 1), self.open_step(session, 2, "--ignore-needs")]
+        opened = [self.open_step(session, 1), "S-2"]
+        self.ok(self.alpha, "init", "S-2", "--plan", "P", "--step", "2", "--ignore-needs")
         for step, item in enumerate(opened, start=1):
             worktree = self.header(item)["worktree"]
             with open(os.path.join(worktree, "same.txt"), "w", encoding="utf-8") as target:
