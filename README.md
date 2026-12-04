@@ -143,6 +143,8 @@ historial de turnos que solo crece.
 | `verdict`, `findings`, `reason` | Último veredicto, hallazgos y motivo de escalado |
 | `plan`, `step`, `needs` | Plan al que pertenece el paso y sus dependencias |
 | `steps`, `plan_version`, `approved_version` | En un plan: pasos, versión actual y versión aprobada |
+| `difficulties`, `orchestrator`, `cast_rule`, `base` | En un plan con mandato: dificultad de cada paso, orquestador, regla de reparto y base de los pasos |
+| `difficulty`, `level`, `extra_round`, `resume_role` | En un paso: su dificultad, el escalón actual del coder, si ya tuvo su ronda extra, y a qué rol vuelve un turno del orquestador |
 | `created`, `updated` | Marcas de tiempo |
 
 ### Sesiones
@@ -157,7 +159,7 @@ deja de responder, el ítem queda libre.
 | Rol | Responsabilidad | Veredictos |
 |---|---|---|
 | `human` | Aprueba, decide, mergea y ejecuta mutaciones externas | Todos |
-| `orchestrator` | Supervisa el board y propone acciones | Ninguno; deja notas |
+| `orchestrator` | Recorre un plan con mandato y recibe sus turnos operativos | Ninguno; cada acción deja un `alert` |
 | `planner` | Redacta planes | Ninguno |
 | `coder` | Implementa | Ninguno |
 | `reviewer` | Revisa código | `APPROVED`, `CHANGES_REQUESTED`, `NEEDS_DECISION` |
@@ -317,13 +319,16 @@ un Elios por directorio de datos; un segundo termina con el código 4.
 | `wait ITEM` | Bloquea hasta que el turno sea propio |
 | `inbox` | Bloquea hasta que cualquier ítem requiera al rol |
 | `show ITEM` | Muestra un ítem con su historial |
-| `list` | Estado de los ítems (`--all` para todos los repositorios) |
+| `list` | Estado de los ítems; oculta los terminados (`--all`: todos los repositorios y los terminados) |
 | `ready [PLAN]` | Estado de los pasos de cada plan |
-| `approve ITEM` | Aprueba el ítem para dispatch con su reparto (`--cast`, `--dispatch`) |
+| `status PLAN` | Dashboard del plan: pasos, reparto, ronda, veredicto, avisos y tokens |
+| `approve ITEM` | Aprueba el ítem para dispatch con su reparto (`--cast`, `--dispatch`); un plan, con `--orchestrator` y `--cast-rule` |
+| `relaunch` / `extra-round` / `escalate ITEM` | Acciones del orquestador dentro de su mandato |
+| `batch PLAN` | Prueba juntas las ramas de una tanda en un clon temporal (`--run`, `--item`) |
 | `dispatch ITEM` | Lanza al agente del turno actual (`--dry-run`) |
 | `revoke ITEM` | Retira la aprobación |
 | `elios` | Vigila los boards (`--once`, `--interval`, `--dry-run`, `--install`) |
-| `alerts [ITEM]` | Lista las notas `alert` de Elios |
+| `alerts [ITEM]` | Lista las notas `alert` de Elios y del orquestador |
 | `join [ITEM]` | Inicia una sesión con un rol, un agente y un modelo |
 | `claim` / `release ITEM` | Toma o libera un ítem |
 | `heartbeat` / `leave SESSION` | Mantiene viva o cierra una sesión |
