@@ -1203,9 +1203,9 @@ def cmd_escalate(args):
         header["level"] = above
         cast = orchestrator.item_cast(plan_header, header, history)
         header["cast"] = agents.format_cast(cast)
-        header["spec"] = frozen.freeze(header["repo"], header["item"], cast)[0]
+        header["spec"], traced = frozen.refreeze(header["repo"], header["item"], header, cast)
         orchestrator.reopen(header, board.flow_of(header)[0])
-        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']} (spec {header['spec']})"), None
+        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']}. {traced}"), None
 
     return mandate_action(args, escalate)
 

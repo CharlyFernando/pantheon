@@ -232,6 +232,8 @@ def run(slug, item, dry_run=False, expect_turn=None):
             "board": spec["writable_roots"][0],
             "writable": permissions.writable_roots(role, spec["writable_roots"]),
             "settings": "<settings>",
+            "effort": spec["effort"],
+            "profile": spec["profile"],
         }
         return f"would run in {worktree}: {agents.describe(agents.argv(template, text, harness, model, **values))}"
 
@@ -286,6 +288,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
                 attempt=attempt,
                 launched_turn=header.get("turn", "0"),
                 harness_session=harness,
+                codex_home=spec.get("codex_home", ""),
             )
             process = subprocess.Popen(
                 command,

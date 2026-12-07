@@ -120,6 +120,32 @@ def freeze(slug, item, cast):
     return ref, spec
 
 
+def refreeze(slug, item, header, cast):
+    """The snapshot after the cast changed by a mandate action (an escalation), as (reference, note).
+
+    Roles whose agent and model did not change keep their approved entry, so the
+    live config never reaches them; only a role that now has another agent is
+    resolved again. An item without a valid snapshot cannot be refrozen: the
+    human approves it again.
+    """
+    try:
+        current = load(slug, item, header)
+    except Invalid as e:
+        raise ValueError(str(e)) from e
+    roles = dict(current["roles"])
+    fresh = {role: pair for role, pair in cast.items() if role not in roles or (roles[role]["agent"], roles[role]["model"]) != pair}
+    if fresh:
+        agents.validate_config(slug)
+    for role, (agent, model) in fresh.items():
+        roles[role] = role_spec(slug, role, agent, model)
+    spec = {**current, "roles": {role: roles[role] for role in cast}}
+    ref = reference(spec)
+    path = path_for(slug, item, ref)
+    if not os.path.exists(path):
+        store.write_text(path, json.dumps(spec, indent=2, sort_keys=True) + "\n")
+    return ref, note(ref, header.get("spec", ""), current, spec)
+
+
 def load(slug, item, header):
     """The snapshot the header names, verified; Invalid when absent, altered or against the policy."""
     ref = header.get("spec", "")

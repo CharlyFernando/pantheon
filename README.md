@@ -282,10 +282,13 @@ escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
 cerrar la sesión. Para Codex todos los roles corren en `workspace-write`, con
 el worktree y el home de Pantheon (boards y sesiones) como únicas raíces
 escribibles; `danger-full-access` (o `--yolo`, `--dangerously-bypass…`) se
-rechaza por defecto y como override de una plantilla. Con ese sandbox Codex
-puede dejar `.git` de solo lectura: `python3 -I tests/sandbox_commit_demo.py`
-prueba en un repositorio desechable si el coder completa `git add <ruta>` y
-`git commit`; si no, una persona decide, y nada abre el sandbox por su cuenta.
+rechaza por defecto y como override de una plantilla.
+
+**Limitación conocida:** Codex como coder no puede commitear en un worktree con
+workspace-write. Por decisión humana no se abre el sandbox ni se añaden raíces de
+git, y Codex no se usa como coder hasta que Pantheon haga el commit por el agente
+(plan aparte). Reviewer y QA de Codex siguen en `workspace-write`.
+`tests/sandbox_commit_demo.py` queda como comprobación manual.
 Los permisos protegen contra errores, no contra un agente malicioso: todos usan
 el mismo usuario.
 
@@ -297,8 +300,12 @@ el mismo usuario.
 escribibles, reglas de `[permissions.<repo>]` y `CODEX_HOME`, y la guarda en
 `<boards>/<repo>/<ítem>.spec.<hash16>.json`; la cabecera lleva `spec: 1:<sha256>`
 y la nota de aprobación `Spec: …` (con qué cambió si reemplaza a otra).
-`dispatch`, Elios, el lanzamiento y la reanudación usan solo esa copia: cambiar
-la config después no la toca. Una nueva aprobación vuelve a resolver; un ítem
+`dispatch`, Elios, el lanzamiento y la reanudación usan solo esa copia para
+plantilla, `effort`/`profile` (rellenan `{effort}` y `{profile}` de la plantilla),
+permisos y entorno: cambiar la config después no los toca. Siguen siendo vivos
+`enabled = false` (interruptor humano), el estado de agentes no disponibles y la
+sonda de disponibilidad de Elios. `escalate` conserva las entradas congeladas de los
+roles que no cambian y solo resuelve de nuevo el rol cuyo agente cambia. Una nueva aprobación vuelve a resolver; un ítem
 aprobado antes de este cambio (sin `spec`) se rechaza hasta aprobarlo de nuevo.
 Config o snapshot inválidos (hash distinto, archivo ausente, sandbox o raíces
 fuera de la política, reparto que no coincide) fallan antes de lanzar. No se

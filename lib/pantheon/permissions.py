@@ -215,7 +215,10 @@ def launch_values(role, session_id, repo=None, template=(), frozen=None):
     """
     if frozen:
         roots = frozen["writable_roots"]
-        values = {"sandbox": frozen["sandbox"], "board": roots[0], "writable": writable_roots(role, roots), "settings": ""}
+        values = {
+            "sandbox": frozen["sandbox"], "board": roots[0], "writable": writable_roots(role, roots), "settings": "",
+            "effort": frozen["effort"], "profile": frozen["profile"],
+        }
     else:
         values = {"sandbox": sandbox(role), "board": board_dir(role), "writable": writable_roots(role), "settings": ""}
     if any("{settings}" in part for part in template):

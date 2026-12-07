@@ -14,9 +14,12 @@ are argv lists whose items may hold these placeholders:
                the Codex sandbox of the role, the board directory it may
                write to, and the `-c` override that grants it
 
-`[repos.<repo>.agents.<name>]` overrides the same keys for one repo, and
-`effort` and `profile` (strings) are kept for the approved specification
-(frozen.py), which is what a launch actually runs.
+`[repos.<repo>.agents.<name>]` overrides the same keys for one repo. `effort`
+and `profile` (strings in the agent's table) fill `{effort}` and `{profile}`:
+an argv item that holds one of them is dropped, with the flag before it, when
+the value is empty (`"-c", "model_reasoning_effort=\"{effort}\""`,
+`"--profile", "{profile}"`). A template that does not name them ignores them.
+Both are frozen with the approval (frozen.py).
 
 `resume` is derived from `launch` when omitted; `[]` says the agent cannot
 resume. `codex_home` sets CODEX_HOME for that agent.
@@ -75,7 +78,8 @@ BUILTIN = {
     },
     "antigravity": {"headless": False},
 }
-PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable")
+PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable", "effort", "profile")
+OPTIONAL = ("effort", "profile")
 
 
 def validate_config(repo=None):
@@ -256,6 +260,10 @@ def argv(template, prompt, session, model, skill=SKILL_DIR, **extra):
     for part in template:
         bare = part[1:-1] if part.startswith("{") and part.endswith("}") else None
         if bare in values and not values[bare]:
+            if filled and filled[-1].startswith("-"):
+                filled.pop()
+            continue
+        if any(f"{{{name}}}" in part and not values[name] for name in OPTIONAL):
             if filled and filled[-1].startswith("-"):
                 filled.pop()
             continue

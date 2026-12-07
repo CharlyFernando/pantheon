@@ -324,7 +324,7 @@ def kind_of(record):
     try:
         from . import agents
 
-        declared = agents.definitions().get(agent, {}).get("usage")
+        declared = agents.definitions(record.get("repo")).get(agent, {}).get("usage")
     except (ValueError, OSError):
         declared = None
     return KINDS.get(declared or agent, "")
@@ -337,12 +337,14 @@ def transcript_files(kind, harness, record):
     configured = store.load_config().get("usage", {}).get("transcripts", {}).get(kind)
     patterns = list(configured) if isinstance(configured, list) else list(TRANSCRIPTS.get(kind, ()))
     if kind == "codex" and not isinstance(configured, list):
-        try:
-            from . import agents
+        home = record.get("codex_home")
+        if not home:
+            try:
+                from . import agents
 
-            home = agents.definitions().get(record.get("agent", ""), {}).get("codex_home")
-        except (ValueError, OSError):
-            home = None
+                home = agents.definitions(record.get("repo")).get(record.get("agent", ""), {}).get("codex_home")
+            except (ValueError, OSError):
+                home = None
         if home:
             patterns.append(os.path.join(str(home), "sessions", "**", "*{session}.jsonl"))
     found = []

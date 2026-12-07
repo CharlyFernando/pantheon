@@ -169,6 +169,37 @@ class Frozen(DispatchEnv):
         self.assertEqual(agents.definition("fake", "beta")["profile"], "beta-profile")
 
 
+    def test_an_escalation_keeps_the_frozen_entries_of_the_roles_that_do_not_change(self):
+        self.append_config('[repos.alpha.agents.fake2]\nprofile = "before"\n')
+        self.approve()
+        approved = self.header()
+        self.edit_config('profile = "before"', 'profile = "after"')
+        cast = agents.parse_cast("coder=fake2:m9 reviewer=fake2:m2 qa=fake2:m3")
+        ref, traced = frozen.refreeze("alpha", "A-1", approved, cast)
+        with open(frozen.path_for("alpha", "A-1", ref), encoding="utf-8") as source:
+            roles = json.load(source)["roles"]
+        self.assertEqual((roles["reviewer"]["profile"], roles["qa"]["profile"]), ("before", "before"))
+        self.assertEqual((roles["coder"]["agent"], roles["coder"]["profile"]), ("fake2", "after"))
+        self.assertIn(f"(replaces {approved['spec']}: coder: agent, model", traced)
+        stale = {**approved, "spec": ""}
+        with self.assertRaisesRegex(ValueError, "approved before the configuration was frozen"):
+            frozen.refreeze("alpha", "A-1", stale, cast)
+
+    def test_the_session_records_the_approved_codex_home_and_usage_reads_it(self):
+        from pantheon import usage
+
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=fcodex:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        self.ok(self.alpha, "dispatch", "A-1")
+        approved = os.path.join(self.tmp.name, "codex-home")
+        self.assertEqual([r["codex_home"] for r in sessions.every()], [approved])
+        self.edit_config(approved, os.path.join(self.tmp.name, "elsewhere"))
+        path = os.path.join(approved, "sessions", "2026", "rollout-abc123.jsonl")
+        os.makedirs(os.path.dirname(path))
+        open(path, "w").close()
+        self.assertEqual(usage.transcript_files("codex", "abc123", sessions.every()[0]), [path])
+        self.assertEqual(usage.transcript_files("codex", "abc123", {"agent": "fcodex", "repo": "alpha"}), [])
+
+
 class FrozenPermissions(DispatchEnv):
     def setUp(self):
         super().setUp()
@@ -215,6 +246,23 @@ class FrozenPermissions(DispatchEnv):
                     target.write(body)
                 with self.assertRaisesRegex(ValueError, "opens the sandbox"):
                     self.resolve()
+
+    def test_effort_and_profile_reach_launch_and_resume_from_the_approval(self):
+        template = CODEX + ["--profile", "{profile}", "-c", 'model_reasoning_effort="{effort}"', "--model", "{model}", "{prompt}"]
+        self.append(f'[repos.alpha.agents.codex]\nlaunch = {json.dumps(template)}\neffort = "high"\nprofile = "coder-slim"\n')
+        entry = self.resolve()["roles"]["coder"]
+        self.edit = open(self.config, encoding="utf-8").read().replace("coder-slim", "other").replace('"high"', '"low"')
+        with open(self.config, "w", encoding="utf-8") as target:
+            target.write(self.edit)
+        for kind in ("launch", "resume"):
+            argv = self.argv("coder", entry, kind)
+            self.assertEqual(argv[argv.index("--profile") + 1], "coder-slim", kind)
+            self.assertIn('model_reasoning_effort="high"', argv, kind)
+            self.assertNotIn("other", argv)
+        bare = agents.argv(template, "P", "T1", "m", effort="", profile="")
+        self.assertNotIn("--profile", bare)
+        self.assertFalse(any("model_reasoning_effort" in part for part in bare))
+        self.assertEqual(bare[-3:], ["--model", "m", "P"])
 
     def test_a_frozen_entry_cannot_carry_a_wider_sandbox_or_root(self):
         entry = self.resolve()["roles"]["coder"]
