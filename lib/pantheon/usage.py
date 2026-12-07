@@ -812,6 +812,7 @@ def report(slugs, plan=None):
         items.append(
             {
                 "item": key,
+                "repo": header.get("repo") or key.partition("/")[0],
                 "plan": header.get("plan", ""),
                 "kind": header.get("kind", ""),
                 "verdict": header.get("verdict", ""),
@@ -830,11 +831,11 @@ def report(slugs, plan=None):
     cohorts = []
     closed = {}
     for record in items:
-        if record["state"] == "open":
+        if record["state"] == "open" or not record["plan"]:
             continue
-        closed.setdefault(record["plan"], []).append(record)
-    for plan_name in sorted(closed):
-        records = closed[plan_name]
+        closed.setdefault((record["repo"], record["plan"]), []).append(record)
+    for repo, plan_name in sorted(closed):
+        records = closed[(repo, plan_name)]
         keys = {record["item"] for record in records}
         cohort_entries = [entry for key in keys for entry in per_item.get(key, [])]
         spend, coverage = with_coverage(
@@ -866,6 +867,7 @@ def report(slugs, plan=None):
             retries += sum(max(0, count - 1) for count in roles.values())
         cohorts.append(
             {
+                "repo": repo,
                 "plan": plan_name,
                 "currency": spend["currency"],
                 "complete": spend["complete"],
@@ -997,7 +999,8 @@ def render(report):
             items = cohort["items"]
             rows.append(
                 (
-                    cohort["plan"] or "(sin plan)",
+                    cohort["repo"],
+                    cohort["plan"],
                     f"{items['passed']}/{items['attempted']}",
                     cost_text(cohort["spend"]),
                     cost_text(cohort["unsuccessful_spend"]),
@@ -1009,7 +1012,7 @@ def render(report):
                 )
             )
         lines += dashboard.table(
-            ("COHORTE", "PASSED/INTENTADOS", "GASTO", "GASTO FALLIDOS", "COSTO/PASSED", "RONDAS MEDIA", "RONDAS >1", "REINTENTOS", "COBERTURA"),
+            ("REPO", "COHORTE", "PASSED/INTENTADOS", "GASTO", "GASTO FALLIDOS", "COSTO/PASSED", "RONDAS MEDIA", "RONDAS >1", "REINTENTOS", "COBERTURA"),
             rows,
         )
     return lines

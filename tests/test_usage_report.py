@@ -124,13 +124,14 @@ class UsageReport(Env):
         header["next"] = "human" if verdict else "coder"
         store.write(repo, name, header, "")
 
-    def filled(self, item_name, role, model, entries, agent="claude"):
-        record = sessions.create(agent, role, repo="alpha", item=item_name, model=model, mode="headless", pid=99999999)
+    def filled(self, item_name, role, model, entries, agent="claude", repo="alpha"):
+        record = sessions.create(agent, role, repo=repo, item=item_name, model=model, mode="headless", pid=99999999)
         for attempt in entries:
             attempt["session"] = record["id"]
             attempt["item"] = item_name
             attempt["role"] = role
             attempt["model"] = model
+            attempt["repo"] = repo
         record["usage"] = entries
         sessions.save(record)
 
@@ -184,6 +185,35 @@ class UsageReport(Env):
         self.assertEqual([group["item"] for group in model["groups"]], ["alpha/A"])
         self.assertEqual([record["item"] for record in model["items"]], ["alpha/A"])
         self.assertEqual([cohort["plan"] for cohort in model["cohorts"]], ["P"])
+
+    def test_cohorts_are_kept_apart_per_repo_with_the_same_plan_name(self):
+        self.item("A", plan="PLAN-TOKENS", verdict="PASSED", repo="alpha")
+        self.item("B", plan="PLAN-TOKENS", verdict="FAILED", repo="beta")
+        self.filled("A", "coder", "claude-sonnet-5-5", [entry("2026-12-07", input=1_000_000, output=0, cache_read=0)])
+        self.filled("B", "qa", "claude-sonnet-5-5", [
+            entry("2026-12-07", role="qa", input=0, output=1_000_000, cache_read=0),
+        ], repo="beta")
+        report = usage.report(["alpha", "beta"])
+        cohorts = {(cohort["repo"], cohort["plan"]): cohort for cohort in report["cohorts"]}
+        self.assertEqual(set(cohorts), {("alpha", "PLAN-TOKENS"), ("beta", "PLAN-TOKENS")})
+        self.assertEqual(cohorts[("alpha", "PLAN-TOKENS")]["items"], {"attempted": 1, "passed": 1, "failed": 0, "abandoned": 0})
+        self.assertEqual(cohorts[("beta", "PLAN-TOKENS")]["items"], {"attempted": 1, "passed": 0, "failed": 1, "abandoned": 0})
+        self.assertAlmostEqual(cohorts[("alpha", "PLAN-TOKENS")]["spend"]["amount"], 1.0)
+        self.assertAlmostEqual(cohorts[("beta", "PLAN-TOKENS")]["spend"]["amount"], 2.0)
+        self.assertEqual(cohorts[("beta", "PLAN-TOKENS")]["cost_per_passed"]["reasons"], ["sin PASSED"])
+        text = "\n".join(usage.render(report))
+        self.assertIn("REPO", text)
+        self.assertIn("beta", text)
+
+    def test_an_item_without_plan_stays_out_of_cohorts(self):
+        self.item("A", plan="", verdict="PASSED")
+        self.filled("A", "coder", "claude-sonnet-5-5", [entry("2026-12-07", input=1_000_000, output=0, cache_read=0)])
+        report = usage.report(["alpha"])
+        self.assertEqual(report["cohorts"], [])
+        record = next(item for item in report["items"] if item["item"] == "alpha/A")
+        self.assertEqual(record["state"], "passed")
+        self.assertEqual(record["attempts"], 1)
+        self.assertEqual(len(report["groups"]), 1)
 
     def test_cohort_publishes_cost_per_passed_rates_and_failed_spend_apart(self):
         self.item("A", plan="P", verdict="PASSED", rounds=2)

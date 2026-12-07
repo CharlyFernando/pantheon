@@ -364,11 +364,24 @@ imprime el informe de texto: `days` con los días UTC medidos; `groups`, un
 registro por día, ítem, plan, rol y `agent:model` con `attempts`, `tokens`
 (input no cacheado, output, cache_read, cache_write, thinking, requests),
 `unmeasured` por campo, `coverage` y `cost`; `items` con todos los intentos
-de cada ítem y su desglose por rol; y `cohorts`, una por plan, con
-`items` (attempted/passed/failed/abandoned), `spend` y
-`unsuccessful_spend` (fallidos y abandonados, incluidos en el gasto de la
-cohorte y separados), `cost_per_passed`, `success`, `rounds` y `retries`
-como numerador, denominador y `rate`, más `coverage`. Un `cost` es
+de cada ítem y su desglose por rol; y `cohorts`, una por `(repo, plan)`
+con sus campos `repo` y `plan`, y con `items`
+(attempted/passed/failed/abandoned), `spend` y `unsuccessful_spend`
+(fallidos y abandonados, incluidos en el gasto de la cohorte y separados),
+`cost_per_passed`, `success`, `rounds` y `retries` como numerador,
+denominador y `rate`, más `coverage`. Un ítem sin plan no forma cohorte:
+sigue en `items` y en `groups`, pero no entra en ningún costo por `PASSED`
+comparable.
+
+`rounds` usa la ronda del ítem (`round`) y `retries` cuenta los intentos
+repetidos de un mismo rol dentro del ítem, no los reintentos de Elios ni
+las rondas de revisión. `abandoned` es un ítem con veredicto
+`NEEDS_DECISION`: su gasto se incluye en la cohorte y se separa en
+`unsuccessful_spend`, y vuelve a `open` si el humano lo reanuda, así que
+no es un cierre definitivo. `groups[].attempts` cuenta el intento una vez
+en cada grupo `agent:model`: un intento con `by_model` de dos modelos
+aparece en dos grupos, mientras `items[].attempts` lo cuenta una sola vez.
+Un `cost` es
 `{amount, currency, complete, reasons}`: `amount` es `null` con el motivo
 (`sin precio` o `sin datos`) cuando falta una tarifa de una categoría
 medida o el uso no se midió; nunca se rellena con cero. Un total con
