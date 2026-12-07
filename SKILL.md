@@ -71,10 +71,42 @@ pantheon dispatch TASK-42            # lanza el turno actual; --dry-run muestra 
 pantheon revoke TASK-42              # nadie más se lanza hasta una nueva aprobación
 ```
 
-- `approve` es solo del humano: se niega dentro de una sesión de agente. El
+- `approve` es del humano, o del orquestador dentro de su mandato (abajo). El
   `cast` completa los roles que faltan con `[defaults.cast]` (planner y coder
   usan `claude`), exige que reviewer y QA corran otro modelo y rechaza agentes
-  desactivados. La aprobación cubre todas las rondas del ítem.
+  desactivados. La aprobación cubre todas las rondas del ítem. Un ítem sin
+  descripción (una nota del humano o del orquestador con la tarea) no se
+  aprueba.
+
+### Orquestador con mandato
+
+```bash
+pantheon approve PLAN --orchestrator claude:claude-opus-5-5 \
+  --cast-rule "baja=gentle:deepseek/deepseek-flash media=codex:gpt-6.1-sol alta=claude:claude-sonnet-5-5 muy-alta=claude:claude-opus-5-5 checkers=codex:gpt-6.1-sol,claude:claude-sonnet-5-5"
+pantheon status PLAN                 # pasos, reparto, ronda, veredicto, avisos y tokens
+```
+
+- Cada paso del plan lleva `Dificultad: baja|media|alta|muy alta`; la regla
+  da el coder de cada nivel, y reviewer y QA toman el primer checker cuyo
+  modelo no sea de ningún coder del paso. Un paso que la regla no cubre
+  impide aprobar el plan. La aprobación fija la `base` de los pasos.
+- El orquestador entra con `join --role orchestrator` y espera con `inbox`.
+  Abre los pasos listos con `init ITEM --plan PLAN --step N` (rama
+  `pantheon/<ítem>`, worktree de `[worktrees] path`, base del plan más
+  `git merge --no-ff` de cada dependencia; una rama o carpeta existente o un
+  conflicto se niega sin dejar nada) y los aprueba con el reparto de la regla.
+- Los turnos operativos (segunda caída, sin saldo, límite de rondas,
+  hallazgos repetidos) van al orquestador (`next: orchestrator`), que
+  responde con `relaunch`, `extra-round` (una por paso), `escalate` (un
+  escalón de la regla) o `post` (devuelve el turno a `resume_role`). Cada
+  acción deja su `alert`. Plan, regla, push, PR, merge y deploy siguen
+  siendo del humano.
+- Las notas del humano y del orquestador nuevas desde el último turno de un
+  rol entran en el prompt de su siguiente lanzamiento.
+- `batch PLAN --run CMD` prueba juntas las ramas de los pasos terminados en
+  un clon temporal y deja una nota `batch`. Tras `PASSED`, `list` oculta el
+  ítem salvo con `--all`; la entrega se registra con `post --role human --mr N`
+  o `note --key delivery`.
 - `dispatch` lanza al agente del `cast` para el rol en `next`, dentro del
   worktree, con `PANTHEON_SESSION` y el ítem ya tomado, y deja la salida en
   `~/.local/share/pantheon/logs/<sesión>.log`. En la siguiente ronda retoma la
@@ -147,7 +179,7 @@ de agente.
 | Rol | Hace | Veredictos |
 |---|---|---|
 | `human` | Aprueba planes, decide, mergea y ejecuta mutaciones | cualquiera; postea siempre |
-| `orchestrator` | Vigila el board y propone; no está en ningún flujo | ninguno: deja `note` |
+| `orchestrator` | Recorre un plan con mandato: abre y aprueba pasos, recibe los turnos operativos | ninguno: actúa y deja `alert` |
 | `planner` | Escribe el plan | ninguno |
 | `coder` | Implementa y postea el commit | ninguno |
 | `reviewer` | Revisa solo código | `APPROVED`, `CHANGES_REQUESTED`, `NEEDS_DECISION` |

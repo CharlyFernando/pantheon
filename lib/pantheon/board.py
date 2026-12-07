@@ -14,6 +14,12 @@ the round limit is reached or when it repeats the previous findings. A plan is
 approved only by the human; approving it records `approved_version` and leaves
 the turn with the human. The reviewer and the QA of an item run a model other
 than the one its coder ran.
+
+In an item whose plan has an orchestrator, the operational hand-overs (the
+round limit, repeated findings, an agent that escalates to it) go to the
+`orchestrator` instead of the human, and `resume_role` keeps the role the
+turn came from; the orchestrator gives it back to that role or to the human.
+`NEEDS_DECISION` and an agent's escalation to the human stay the human's.
 """
 
 import datetime
@@ -178,29 +184,37 @@ def flow_next(header, role, verdict):
     return "human"
 
 
-def next_role(header, role, wanted, verdict, findings, history=""):
-    """The role that posts next, and why the human takes over when it does.
+def next_role(header, role, wanted, verdict, findings, history="", operator="human"):
+    """The role that posts next, and why the human (or the `operator`) takes over when it does.
 
     The human goes where it says; with a verdict and no --next it follows the
     flow, and with neither the turn stays where it was (an answer in place).
-    An agent follows the flow, or escalates with `wanted` = human.
+    An agent follows the flow, or escalates with `wanted` = human or the
+    operator. The orchestrator gives a turn back to the role it came from or
+    hands it to the human.
     """
     computed = flow_next(header, role, verdict)
     if role == "human":
         if wanted:
             return wanted, ""
         return (computed if verdict else header.get("next") or computed), ""
-    if wanted and wanted not in (computed, "human"):
+    if role == "orchestrator":
+        back = header.get("resume_role") or flow_of(header)[0]
+        if wanted and wanted not in (back, "human"):
+            raise ValueError(f"the orchestrator gives this turn back to {back} or hands it to the human, not {wanted}")
+        return wanted or back, ""
+    escalations = ("human", operator)
+    if wanted and wanted != computed and wanted not in escalations:
         raise ValueError(f"the flow hands the turn to {computed}, not {wanted}; only the human redirects")
-    if wanted == "human" and computed != "human":
-        return "human", "escalated"
+    if wanted in escalations and computed != wanted:
+        return wanted, "escalated"
     if verdict not in SENDS_BACK:
         return computed, ""
     if int(header.get("round", "1")) >= int(header.get("max_rounds", "3")):
-        return "human", "round limit reached"
+        return operator, "round limit reached"
     previous = previous_rejection(history, role)
     if findings and previous == findings:
-        return "human", "the review repeats the previous findings"
+        return operator, "the review repeats the previous findings"
     return computed, ""
 
 
@@ -258,15 +272,49 @@ def check_description(role, text, findings=()):
                 raise ValueError(f"Fallos needs finding key: {key}")
 
 
+SECTIONS = re.compile(r"(?m)(?=^## (?:turn \d+ ·|note ·|usage ·))")
+INSTRUCTION = re.compile(r"## note · (human|orchestrator)\b[^\n]* · \d{4}-\d\d-\d\dT[\d:]+Z[ \t]*\n")
+APPROVAL_NOTES = ("Approved for dispatch.", "Plan approved with mandate.")
+
+
+def instructions(history):
+    """[(index, section)] of the notes of the human and the orchestrator that carry words for the agents.
+
+    Keyed notes (`alert`, `crash`, `batch`, `delivery`) and approval notes are left out.
+    """
+    found = []
+    for index, section in enumerate(SECTIONS.split(history)):
+        match = INSTRUCTION.match(section)
+        if match and not section[match.end() :].strip().startswith(APPROVAL_NOTES) and section[match.end() :].strip():
+            found.append((index, section.rstrip()))
+    return found
+
+
+def has_description(header, history):
+    """Whether the item carries its task: a note of the human or the orchestrator, or a plan's text."""
+    if header.get("kind") == "plan" and header.get("plan_version", "0") != "0":
+        return True
+    return bool(instructions(history))
+
+
+def notes_since(history, role):
+    """The instruction notes written after the last turn of `role`, oldest first."""
+    sections = SECTIONS.split(history)
+    turn = re.compile(r"## turn \d+ · " + re.escape(role) + r"(?:@| )")
+    last = max((index for index, section in enumerate(sections) if turn.match(section)), default=-1)
+    return [section for index, section in instructions(history) if index > last]
+
+
 def brief_history(history):
-    """Keep task notes from the human and the latest turn description of each role."""
+    """Keep the task note of the human or the orchestrator and the latest turn description of each role."""
     latest = {}
     task = []
-    for section in re.split(r"(?m)(?=^## (?:turn \d+ ·|note ·|usage ·))", history):
+    notes = dict(instructions(history))
+    for index, section in enumerate(SECTIONS.split(history)):
         match = re.match(r"## turn \d+ · (\w+)(?:@| )", section)
         if match:
             latest[match.group(1)] = section.rstrip()
-        elif not task and section.startswith("## note · human") and "Approved for dispatch." not in section:
+        elif not task and index in notes:
             task.append(section.rstrip())
     return "\n\n".join(task + list(latest.values())) + "\n"
 
@@ -287,11 +335,14 @@ def apply_post(
     live_holder="",
     helpers=None,
     aliases=None,
+    operator="human",
 ):
     """Return the header and history after `role` posts `text`.
 
     `wanted` is the role the poster names with --next, or None to follow the
-    flow. The post releases the item: whoever takes the next turn claims it.
+    flow. `operator` takes the operational hand-overs: `orchestrator` in an
+    item under a mandate. The post releases the item: whoever takes the next
+    turn claims it.
     """
     if role not in ROLES or (wanted and wanted not in ROLES):
         raise ValueError(f"roles are {', '.join(ROLES)}")
@@ -299,14 +350,17 @@ def apply_post(
     check_claim(header, role, session_id, live_holder, model, history, aliases)
     if not text.strip():
         raise ValueError("a post needs text")
-    if role in CHECKERS and not verdict and wanted != "human":
-        raise ValueError(f"a {role} needs --verdict unless escalating with --next human")
+    if role in CHECKERS and not verdict and wanted not in ("human", operator):
+        raise ValueError(f"a {role} needs --verdict unless escalating with --next {operator}")
     if header.get("kind") == "plan" and commit:
         raise ValueError("a plan post carries no commit")
     if helpers and role != "coder":
         raise ValueError("only a coder declares helpers")
     found = findings_of(",".join(findings or []))
-    following, reason = next_role(header, role, wanted, verdict, found, history)
+    following, reason = next_role(header, role, wanted, verdict, found, history, operator)
+    back = ""
+    if following == "orchestrator" and role != "orchestrator":
+        back = role if reason == "escalated" else flow_next(header, role, verdict)
     approves_plan = role == "human" and verdict == "APPROVED" and header.get("kind") == "plan"
     if approves_plan:
         if header.get("plan_version", "0") == "0":
@@ -318,6 +372,10 @@ def apply_post(
         header["round"] = str(int(header.get("round", "1")) + 1)
     stamp = now_stamp(now)
     header.update({"turn": str(turn), "next": following, "reason": reason, "updated": stamp, "holder": ""})
+    if back:
+        header["resume_role"] = back
+    else:
+        header.pop("resume_role", None)
     if role == "coder" and commit and commit != header.get("commit"):
         for checker in CHECKERS:
             header.pop(f"{checker}_commit", None)
@@ -352,7 +410,7 @@ def apply_post(
     if found:
         details.append(f"findings: {', '.join(found)}")
     if reason:
-        details.append(f"handed to the human: {reason}")
+        details.append(f"handed to the {following}: {reason}")
     meta = "".join(f"- {d}\n" for d in details)
     title = f"## turn {turn} · {signature(role, agent, session_id)} → {following} · {stamp}"
     post = f"\n{title}\n\n{meta}{chr(10) if meta else ''}{text.strip()}\n"

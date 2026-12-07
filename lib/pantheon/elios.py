@@ -13,7 +13,8 @@ Each look (`Elios.tick`) goes through every repo and:
 4. keeps the lease of a launched agent whose process still runs;
 5. frees an item whose agent died without posting and launches it once more
    (the conversation is resumed when the agent kept one); the second death
-   hands the turn to the human. Each death leaves a report in the item: the
+   hands the turn to the orchestrator when the item's plan has one, and to the
+   human otherwise (so does an agent out of balance). Each death leaves a report in the item: the
    last log lines, `git status --short`, the duration and the cause;
 6. marks an agent unavailable when an attempt ended with a billing, balance,
    quota or usage-limit warning (`agents.state_path`), hands that turn to the
@@ -54,7 +55,7 @@ import tempfile
 import threading
 import uuid
 
-from . import agents, board, dispatch, permissions, plans, sessions, store
+from . import agents, board, dispatch, orchestrator, permissions, plans, sessions, store
 
 ALREADY_RUNNING = 4
 STATE_UNREADABLE = 5
@@ -436,14 +437,14 @@ class Elios:
         if warning:
             cause_text, until = warning
             agents.mark_unavailable(agent, cause_text, until, record.get("model", ""))
-            self.hand_to_human(slug, name, f"{agent} sin saldo o cuota")
+            who = self.hand_over(slug, name, f"{agent} sin saldo o cuota")
             hours = f" hasta {until}" if until else ""
             self.alert(
                 slug,
                 name,
                 failed,
                 f"{agent} avisó de saldo o cuota agotados ({cause_text})",
-                f"marcar {agent} no disponible{hours} y pasar el turno al humano sin gastar el reintento",
+                f"marcar {agent} no disponible{hours} y pasar el turno al {who} sin gastar el reintento",
             )
             return
         if not header.get("approved"):
@@ -462,29 +463,39 @@ class Elios:
             self.silent.add(ref)
         self.save()
         if spent:
-            self.hand_to_human(slug, name, f"el intento de {role} cayó dos veces")
+            who = self.hand_over(slug, name, f"el intento de {role} cayó dos veces")
             self.alert(
                 slug,
                 name,
                 failed,
                 cause,
-                "no relanzar más y pasar el turno al humano",
+                f"no relanzar más y pasar el turno al {who}",
                 title=f"{ref}: {role} died again",
             )
         else:
             decided = "limpiar la marca y relanzarlo sin gastar el reintento" if record.get("uncertain") else "relanzarlo una vez"
             self.alert(slug, name, failed, cause, decided, title=f"{ref}: {role} died, retrying")
 
-    def hand_to_human(self, slug, name, reason):
-        """Give the turn to the human with `reason`; the turn number stays, and the notice goes with the alert."""
+    def hand_over(self, slug, name, reason):
+        """Give the turn to the orchestrator of the item's mandate, or to the human, with `reason`.
+
+        The turn number stays and the notice goes with the alert. Returns who
+        took it, as the alert names them: `orquestador` or `humano`.
+        """
         with store.locked(slug):
             header, history = store.read(slug, name)
-            if header.get("next") == "human" or header.get("holder"):
-                return
-            header.update(next="human", reason=reason, updated=board.now_stamp())
+            operator = "orchestrator" if orchestrator.mandate_of(slug, header) else "human"
+            who = "orquestador" if operator == "orchestrator" else "humano"
+            if header.get("next") in ("human", "orchestrator") or header.get("holder"):
+                return who
+            if operator == "orchestrator":
+                header["resume_role"] = header.get("next", "")
+            header.update(next=operator, reason=reason, updated=board.now_stamp())
             store.write(slug, name, header, history)
-        self.state["told"][f"{slug}/{name}"] = header.get("turn", "0")
-        self.save()
+        if operator == "human":
+            self.state["told"][f"{slug}/{name}"] = header.get("turn", "0")
+            self.save()
+        return who
 
     def note(self, slug, name, text, key):
         try:
@@ -764,14 +775,16 @@ class Elios:
         shown = ", ".join(map(str, new[:STEPS_SHOWN]))
         more = f" and {len(new) - STEPS_SHOWN} more" if len(new) > STEPS_SHOWN else ""
         slug, _, name = ref.partition("/")
+        mandate = bool(header.get("orchestrator"))
+        approver = ("la del orquestador", "the orchestrator's") if mandate else ("tu aprobación", "your")
         self.alert(
             slug,
             name,
             "el avance del plan",
-            f"los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y tu aprobación",
+            f"los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y {approver[0]}",
             "avisarte",
             title=f"{ref}: steps ready",
-            body=f"Step {shown}{more} can start; each one needs its item and your approval.",
+            body=f"Step {shown}{more} can start; each one needs its item and {approver[1]} approval.",
         )
 
 

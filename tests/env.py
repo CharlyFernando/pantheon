@@ -137,6 +137,12 @@ class Env(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
+    def opened(self, cwd, item, *args):
+        """Open an item with its task note, which `approve` asks for."""
+        out = self.ok(cwd, "init", item, *args)
+        self.ok(cwd, "note", item, "--role", "human", "-m", f"Tarea de {item}: hacer el cambio de prueba.")
+        return out
+
     def join(self, cwd, role, item=None, agent="claude", model=None):
         """Start a session and return its id; the model defaults to one per agent."""
         extra = (item,) if item else ()

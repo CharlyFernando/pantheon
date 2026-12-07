@@ -32,7 +32,8 @@ PANTHEON_COMMANDS = {
     "reviewer": COMMON,
     "qa": COMMON,
     "planner": COMMON + ("plan",),
-    "orchestrator": COMMON + ("ready", "sessions"),
+    "orchestrator": COMMON
+    + ("ready", "sessions", "inbox", "alerts", "status", "init", "approve", "relaunch", "extra-round", "escalate", "batch"),
 }
 GIT_READ = (
     "git status",

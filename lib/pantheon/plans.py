@@ -5,6 +5,10 @@ works too) and ends each with `Depende de: 1, 2` (or `Depends on:`,
 `Needs:`); `nada`, `none` or no such line means it depends on nothing.
 Writing the plan parses the steps, refuses unknown, self and circular
 dependencies, and stores them in the plan header as `steps: 1 2<1 3<1,2`.
+A step may also say `Dificultad: baja|media|alta|muy alta` (or `Difficulty:
+low|medium|high|very high`); the plan header keeps it as
+`difficulties: 1=media 2=muy-alta`, and the cast rule of a mandate picks the
+coder from it.
 
 A step is `done` once its item finished its flow with a positive verdict
 (APPROVED or PASSED with the turn back to the human), `active` while its
@@ -19,6 +23,34 @@ from . import board
 STEP_LINE = re.compile(r"^\s*(\d+)\.\s+(.*)$")
 NEEDS = re.compile(r"(?i)\b(?:depende de|depends on|needs)\s*:\s*([^.;\n]*)")
 SECTION = re.compile(r"(?im)^##\s+(?:steps|pasos)\s*$")
+DIFFICULTY = re.compile(
+    r"(?i)\b(?:dificultad|difficulty)\s*:\s*(muy[ -]alta|very[ -]high|baja|media|alta|low|medium|high)\b"
+)
+LEVELS = ("baja", "media", "alta", "muy-alta")
+ENGLISH_LEVELS = {"low": "baja", "medium": "media", "high": "alta", "very-high": "muy-alta"}
+
+
+class Step(tuple):
+    """A step as the pair (title, needs), with its `difficulty` ("" when the plan gives none)."""
+
+    def __new__(cls, title, needs, difficulty=""):
+        step = super().__new__(cls, (title, needs))
+        step.difficulty = difficulty
+        return step
+
+    @property
+    def title(self):
+        return self[0]
+
+    @property
+    def needs(self):
+        return self[1]
+
+
+def level_of(text):
+    """The canonical difficulty (`baja`, `media`, `alta`, `muy-alta`) of a written one."""
+    value = re.sub(r"[ -]+", "-", (text or "").strip().lower())
+    return ENGLISH_LEVELS.get(value, value)
 
 
 def steps_section(text):
@@ -52,7 +84,8 @@ def parse_steps(text):
             needs = tuple(int(n) for n in re.findall(r"\d+", value))
         else:
             raise ValueError(f"step {number} has invalid dependencies: {value!r}")
-        steps[number] = (title_of(lines[0]), tuple(dict.fromkeys(needs)))
+        level = DIFFICULTY.search(body)
+        steps[number] = Step(title_of(lines[0]), tuple(dict.fromkeys(needs)), level_of(level.group(1)) if level else "")
     check(steps)
     return steps
 
@@ -90,6 +123,38 @@ def check(steps):
 def format_steps(steps):
     """The `steps` header value: `1 2<1 3<1,2`."""
     return " ".join(f"{n}<{','.join(map(str, needs))}" if needs else str(n) for n, (_, needs) in steps.items())
+
+
+def format_difficulties(steps):
+    """The `difficulties` header value: `1=media 3=alta`, leaving out the steps without one."""
+    return " ".join(
+        f"{n}={getattr(step, 'difficulty', '')}" for n, step in steps.items() if getattr(step, "difficulty", "")
+    )
+
+
+def read_difficulties(value):
+    """{step: difficulty} from a `difficulties` header value."""
+    found = {}
+    for token in (value or "").split():
+        number, _, level = token.partition("=")
+        if number.isdigit() and level:
+            found[int(number)] = level
+    return found
+
+
+def step_text(text, number):
+    """The written text of one step of the plan, without its number, or ""."""
+    lines, inside = [], False
+    for line in steps_section(text).splitlines():
+        match = STEP_LINE.match(line)
+        if match:
+            inside = int(match.group(1)) == number
+            if inside:
+                lines.append(match.group(2))
+            continue
+        if inside:
+            lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def read_steps(value):

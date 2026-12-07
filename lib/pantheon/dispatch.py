@@ -13,7 +13,9 @@ role in `next`, in the item's worktree, without an interface:
 - it continues the conversation of the session that played that role with
   that agent and model before, when the agent can resume, so each round keeps
   its context; otherwise it starts a new session. The prompt tells a retry of
-  the same turn from a new round;
+  the same turn from a new round, and ends with the notes of the human and the
+  orchestrator written since that role's last turn (not Elios' `usage`,
+  `crash` or `alert` notes);
 - the agent gets PANTHEON_SESSION, holds the item, and writes its output to
   `<home>/logs/<session>.log`; it runs in its own process group, with stdin
   closed and the permissions of its role (permissions.py). Once its process
@@ -87,6 +89,12 @@ def prompt(slug, item, role, session_id, header, resumed, retry=False):
         "Si algo necesita una decisión del humano o una mutación externa (producción, AWS, Keycloak, GitLab, GitHub), "
         "postea con --next human y explica qué hace falta.",
     ]
+    try:
+        notes = board.notes_since(store.read(slug, item)[1], role)
+    except (OSError, ValueError):
+        notes = []
+    if notes:
+        lines += ["", "Notas del humano y del orquestador desde tu último turno (síguelas):", "", *notes]
     if retry:
         lines.insert(
             0,
