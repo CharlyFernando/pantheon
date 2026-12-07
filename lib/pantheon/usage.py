@@ -338,7 +338,7 @@ def transcript_files(kind, harness, record):
     patterns = list(configured) if isinstance(configured, list) else list(TRANSCRIPTS.get(kind, ()))
     if kind == "codex" and not isinstance(configured, list):
         home = record.get("codex_home")
-        if not home:
+        if "codex_home" not in record:
             try:
                 from . import agents
 

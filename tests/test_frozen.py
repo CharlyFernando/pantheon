@@ -199,6 +199,19 @@ class Frozen(DispatchEnv):
         self.assertEqual(usage.transcript_files("codex", "abc123", sessions.every()[0]), [path])
         self.assertEqual(usage.transcript_files("codex", "abc123", {"agent": "fcodex", "repo": "alpha"}), [])
 
+    def test_a_session_launched_with_the_default_codex_home_ignores_a_later_one(self):
+        from pantheon import usage
+
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=fake:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        later = os.path.join(self.tmp.name, "later-home")
+        self.edit_config(os.path.join(self.tmp.name, "codex-home"), later)
+        path = os.path.join(later, "sessions", "2026", "rollout-def456.jsonl")
+        os.makedirs(os.path.dirname(path))
+        open(path, "w").close()
+        launched = {"agent": "fcodex", "repo": "alpha", "codex_home": ""}
+        self.assertEqual(usage.transcript_files("codex", "def456", launched), [])
+        self.assertEqual(usage.transcript_files("codex", "def456", {"agent": "fcodex", "repo": "alpha"}), [path])
+
 
 class FrozenPermissions(DispatchEnv):
     def setUp(self):

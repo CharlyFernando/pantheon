@@ -305,7 +305,11 @@ plantilla, `effort`/`profile` (rellenan `{effort}` y `{profile}` de la plantilla
 permisos y entorno: cambiar la config después no los toca. Siguen siendo vivos
 `enabled = false` (interruptor humano), el estado de agentes no disponibles y la
 sonda de disponibilidad de Elios. `escalate` conserva las entradas congeladas de los
-roles que no cambian y solo resuelve de nuevo el rol cuyo agente cambia. Una nueva aprobación vuelve a resolver; un ítem
+roles que no cambian y solo resuelve de nuevo el rol cuyo agente o modelo cambia.
+`usage` busca las transcripciones de Codex en el `CODEX_HOME` guardado en la sesión
+(vacío = el del harness); solo las sesiones anteriores a este cambio, sin ese campo,
+consultan la config viva.
+Una nueva aprobación vuelve a resolver; un ítem
 aprobado antes de este cambio (sin `spec`) se rechaza hasta aprobarlo de nuevo.
 Config o snapshot inválidos (hash distinto, archivo ausente, sandbox o raíces
 fuera de la política, reparto que no coincide) fallan antes de lanzar. No se
