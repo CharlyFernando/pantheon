@@ -219,7 +219,7 @@ class Usage(Env):
         record = usage.checkpoint(record, "alpha", "X", now="2026-12-01T10:05:00Z")
         self.assertEqual(flat(record["usage"][0])["input"], 6)
         self.assertEqual((record["usage"][0]["item"], record["usage"][0]["coverage"]), ("X", "complete"))
-        self.assertEqual(record["usage_mark"]["at"], "2026-12-01T10:05:00Z")
+        self.assertEqual(usage.parse_time(record["usage_mark"]["at"]), usage.parse_time("2026-12-01T10:05:01Z"))
         record = usage.checkpoint(record, "alpha", "Y", now="2026-12-01T11:05:00Z")
         separate = record["usage"][1]
         self.assertEqual((separate["item"], separate["coverage"]), ("", "incomplete"))
@@ -244,6 +244,39 @@ class Usage(Env):
         self.assertIn("usage_mark", record)
         headless = sessions.create("claude", "coder", repo="alpha", item="X", model="m", mode="headless")
         self.assertNotIn("usage", sessions.touch(headless))
+
+    def claude_session(self, lines):
+        directory = Path(self.tmp.name) / "probe"
+        directory.mkdir(exist_ok=True)
+        (directory / "probe-session.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+        Path(self.config).write_text(Path(self.config).read_text().replace(f"{BASE}/claude/projects/*/{{session}}.jsonl", f"{directory}/{{session}}.jsonl"))
+        log = Path(self.tmp.name) / "probe.log"
+        log.write_text("\n===== 2026-12-01T10:00:00Z c@claude [s-x] on alpha/X\n$ claude -p\n")
+        return log
+
+    def message(self, stamp, name, **usage_fields):
+        return {"type": "assistant", "timestamp": stamp, "message": {"id": name, "model": "claude-sonnet-5-5", "usage": usage_fields}}
+
+    def test_spend_in_the_closing_second_survives(self):
+        log = self.claude_session([self.message("2026-12-01T10:00:02.100Z", "m", input_tokens=1, output_tokens=20, cache_read_input_tokens=0, cache_creation_input_tokens=0)])
+        _, entries = self.replay("claude", harness="probe-session", log=log, windows=[("10:00:00", "10:00:02")])
+        self.assertEqual((entries[0]["source"], entries[0]["tokens"]["output"]), ("transcript", 20))
+        later = self.message("2026-12-01T10:00:03.000Z", "n", input_tokens=1, output_tokens=7, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        log = self.claude_session([self.message("2026-12-01T10:00:02.100Z", "m", input_tokens=1, output_tokens=20, cache_read_input_tokens=0, cache_creation_input_tokens=0), later])
+        _, entries = self.replay("claude", harness="probe-session", log=log, windows=[("10:00:00", "10:00:02")])
+        self.assertEqual(entries[0]["tokens"]["output"], 20)
+
+    def test_a_counter_missing_in_one_event_is_not_a_complete_sum(self):
+        log = self.claude_session([
+            self.message("2026-12-01T10:00:01Z", "a", input_tokens=10, output_tokens=20, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+            self.message("2026-12-01T10:00:02Z", "b", input_tokens=10, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+        ])
+        _, entries = self.replay("claude", harness="probe-session", log=log, windows=[("10:00:00", "10:00:03")])
+        entry = entries[0]
+        self.assertIsNone(entry["tokens"]["output"])
+        self.assertEqual(entry["tokens"]["input"], 20)
+        self.assertEqual(entry["coverage"], "incomplete")
+        self.assertTrue(any(gap.startswith("output ausente en 1 evento") for gap in entry["gaps"]))
 
     def test_summarize_keeps_unmeasured_attempts_visible(self):
         _, entries = self.replay("codex", transcripts=False)

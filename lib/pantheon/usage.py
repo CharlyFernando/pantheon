@@ -82,13 +82,20 @@ class Tally:
 
     def __init__(self):
         self.values = {}
+        self.absent = {}
 
     def add(self, field, value):
         if count(value) is not None:
             self.values[field] = self.values.get(field, 0) + value
+        else:
+            self.absent[field] = self.absent.get(field, 0) + 1
 
     def get(self, field):
         return self.values.get(field)
+
+    def partial(self, field):
+        """Whether some events reported the field and others did not: the sum would be a lower bound."""
+        return field in self.values and self.absent.get(field, 0) > 0
 
 
 def log_measurement(log_path, offset=0):
@@ -139,6 +146,23 @@ def measurement(log_path, offset=0):
     """The last reported counters in this attempt and whether they are cumulative."""
     found = log_measurement(log_path, offset)
     return (found["counters"], found["cumulative"]) if found else (None, False)
+
+
+def precise_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
+def bound(end):
+    """The exclusive upper limit of an interval ending at `end`.
+
+    Stamps have whole seconds, so one that names the second of the close covers
+    that whole second: a response a few hundred ms after `10:00:02Z` still
+    belongs to the attempt. A stamp with a fraction is already exact.
+    """
+    moment = parse_time(end)
+    if moment is not None and isinstance(end, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", end):
+        moment += datetime.timedelta(seconds=1)
+    return moment
 
 
 def in_window(moment, lo, hi):
@@ -351,7 +375,7 @@ def attempt_entry(record, number, turn, start, end, log=None, offset=0, item=Non
     """(entry, changes to the record) for one attempt interval; see the module docstring."""
     kind = kind_of(record)
     harness = record.get("harness_session", "")
-    lo, hi = parse_time(start), parse_time(end)
+    lo, hi = parse_time(start), bound(end)
     gaps = []
     raw = log_measurement(log, offset) if log else None
     chosen = None
@@ -377,6 +401,10 @@ def attempt_entry(record, number, turn, start, end, log=None, offset=0, item=Non
     if hit:
         source = "transcript"
         tokens = {field: chosen["tally"].get(field) for field in FIELDS}
+        for field in FIELDS:
+            if chosen["tally"].partial(field):
+                tokens[field] = None
+                gaps.append(f"{field} ausente en {chosen['tally'].absent[field]} evento(s): suma parcial descartada")
         extra.update(thinking=chosen["tally"].get("thinking"), requests=chosen["requests"], context=chosen["context"],
                      cache_write_ttl=chosen["ttl"], by_model=chosen["by_model"], models=chosen["models"],
                      rate_limits=chosen["rate_limits"], cost_reported=chosen.get("cost"))
@@ -491,9 +519,7 @@ def launch_interval(record):
     history = record.get("history") or []
     entry = next((e for e in reversed(history) if e.get("launched") == record.get("launched")), history[-1] if history else {})
     start = entry.get("launched") or record.get("launched")
-    from . import sessions
-
-    return start, entry.get("ended") or sessions.stamp()
+    return start, entry.get("ended") or precise_now()
 
 
 def capture(record):
@@ -515,15 +541,14 @@ def checkpoint(record, repo, item, now=None):
     The stretch is attributed to the item only when the session held that same
     item since the mark; otherwise it stays in the record as unattributed.
     """
-    from . import sessions
-
-    now = now or sessions.stamp()
+    now = now or precise_now()
     mark = record.get("usage_mark") or {"at": record.get("started"), "repo": record.get("repo", ""), "item": record.get("item", ""), "turn": "0"}
     attempts = list(record.get("usage", []))
     number = len(attempts) + 1
     same = bool(item) and mark.get("repo") == repo and mark.get("item") == item
-    result = {**record, "usage_mark": {"at": now, "repo": repo, "item": item, "turn": _turn(repo, item)}}
-    if not mark.get("at") or sessions.parse_stamp(mark["at"]) is None:
+    edge = bound(now)
+    result = {**record, "usage_mark": {"at": edge.isoformat(timespec="microseconds") if edge else now, "repo": repo, "item": item, "turn": _turn(repo, item)}}
+    if not mark.get("at") or parse_time(mark["at"]) is None:
         return result
     entry, changes = attempt_entry(record, number, mark.get("turn", "0"), mark["at"], now, item=item if same else "", repo=repo if same else mark.get("repo", ""))
     if not same:
