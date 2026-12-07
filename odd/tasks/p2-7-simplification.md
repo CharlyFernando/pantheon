@@ -63,7 +63,16 @@ files require one bounded writer. No further delegation.
   unsupported platform claims. Commands/options agree with parser; no
   contradictory old runtime statements remain in the changed guides.
 - TDD: no mandatory TDD, explicit human turn 2; ordinary checks executed.
-- Commit: pending parent structural readback/commit (writer leaves uncommitted).
+- Implementation commit: 626758d418472a4f0b90f31eabb2059331fe2be0.
+- Parent spot check: measurement matches; focused simplification 4/4 pass.
+- Independent verification: full suite 191 tests OK in 65.763 s; baseline
+  fixture reproduced exactly; documentation/code comparison found no blockers.
+- Native review mode reports on. Assessment refused the unrelated untracked
+  inventory; explicit exclusion preserved `.atl/`. Committed-only preflight
+  then stopped with `managed_assets_outdated`, before START or any reviewer.
+  No native approval is claimed. The returned recovery operation is
+  `gentle-ai sync --agent codex`; changing harness configuration is outside
+  this item and requires the human. No sync was executed.
 - Engram locator: odd/p2-7-simplification/tasks.
 
 ## Measurement (characters / ceil(characters/4))
@@ -83,8 +92,9 @@ misrepresented as text embedded in launch. No inference about provider billing
 or cache benefit follows from these character counts.
 
 ## Next step
-Parent structural readback, spot check, local commit and Pantheon post. No push,
-PR or merge is authorized. Rollback only this step's modified/new files.
+Post the verified implementation and native-review limitation to the human.
+After harness recovery, continue review/QA of the final commit through Pantheon.
+No push, PR or merge is authorized. Rollback only this step's modified/new files.
 
 ## Final suite evidence
 ```
