@@ -10,12 +10,13 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from env import Env
 
-from pantheon import agents, sessions, store
+from pantheon import agents, cli, sessions, store
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_agent.py")
 
@@ -528,6 +529,45 @@ class RolePermissions(DispatchEnv):
     def test_tests_do_not_inherit_a_session(self):
         self.assertNotIn("PANTHEON_SESSION", os.environ)
         self.assertNotIn("PANTHEON_SESSION", self.env)
+
+
+class TurnGuardRace(DispatchEnv):
+    def approve(self):
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=fake:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+
+    def moved_before_lock(self):
+        original = sessions.hold
+
+        def moved(slug, item, role, record, **kwargs):
+            with store.locked(slug):
+                header, history = store.read(slug, item)
+                header["turn"] = "1"
+                store.write(slug, item, header, history)
+            return original(slug, item, role, record, **kwargs)
+
+        return moved
+
+    def test_a_turn_advance_before_hold_leaves_no_session(self):
+        self.approve()
+        before = sessions.every()
+        args = cli.parser().parse_args(["dispatch", "alpha/A-1", "--expect-turn", "0"])
+        with patch.object(sessions, "hold", side_effect=self.moved_before_lock()):
+            with self.assertRaises(cli.Failure):
+                args.run(args)
+        self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+        self.assertEqual(sessions.every(), before)
+
+    def test_a_turn_advance_before_hold_preserves_a_finished_session(self):
+        self.approve()
+        old = sessions.create("fake", "coder", repo="alpha", item="A-1", model="m1", mode="headless", harness_session="fixture-id")
+        sessions.close(old, "finished")
+        before = sessions.every()
+        args = cli.parser().parse_args(["dispatch", "alpha/A-1", "--expect-turn", "0"])
+        with patch.object(sessions, "hold", side_effect=self.moved_before_lock()):
+            with self.assertRaises(cli.Failure):
+                args.run(args)
+        self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+        self.assertEqual(sessions.every(), before)
 
 
 if __name__ == "__main__":

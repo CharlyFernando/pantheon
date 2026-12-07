@@ -91,7 +91,7 @@ def new_id():
             return candidate
 
 
-def create(agent, role, repo=None, item=None, model=None, mode="interactive", harness_session=None, pid=None, cwd=None):
+def create(agent, role, repo=None, item=None, model=None, mode="interactive", harness_session=None, pid=None, cwd=None, persist=True):
     if agent not in known_agents():
         raise ValueError(f"agents are {', '.join(known_agents())}")
     if mode not in MODES:
@@ -112,7 +112,8 @@ def create(agent, role, repo=None, item=None, model=None, mode="interactive", ha
         "started": now,
         "heartbeat": now,
     }
-    save(record)
+    if persist:
+        save(record)
     return record
 
 
@@ -175,10 +176,15 @@ def status(record, now=None):
     return "alive" if alive(record, now) else "stale"
 
 
-def touch(record, **changes):
-    """Save the record with a fresh heartbeat and the given changes."""
+def touch(record, persist=True, **changes):
+    """Save the record with a fresh heartbeat and the given changes.
+
+    `persist=False` returns the updated record without writing it, so a caller
+    can take the item first and only then persist the session.
+    """
     record = {**record, **changes, "heartbeat": stamp()}
-    save(record)
+    if persist:
+        save(record)
     return record
 
 

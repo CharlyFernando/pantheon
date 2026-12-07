@@ -196,6 +196,8 @@ def run(slug, item, dry_run=False, expect_turn=None):
     Returns MANUAL as the first word when a human must join the agent.
     `expect_turn` (a UI's `--expect-turn`) is re-checked under the repo lock
     when the item is taken, closing the gap between the CLI guard and the launch.
+    The session is written only after the item is taken, so a stale turn rejects
+    with no session created, resumed or closed.
     """
     role, agent, model, spec, header = plan(slug, item)
     if not spec.get("headless", True):
@@ -228,16 +230,16 @@ def run(slug, item, dry_run=False, expect_turn=None):
         return f"would run in {worktree}: {agents.describe(agents.argv(template, text, harness, model, **values))}"
 
     if resumes:
-        record = sessions.touch(previous, state="active", pid=0, pid_start="", ended="", cause="", launching="", stuck=False, uncertain=False)
+        record = sessions.touch(previous, persist=False, state="active", pid=0, pid_start="", ended="", cause="", launching="", stuck=False, uncertain=False)
     else:
         record = sessions.create(
-            agent, role, repo=slug, item=item, model=model, mode="headless", harness_session=harness, cwd=worktree
+            agent, role, repo=slug, item=item, model=model, mode="headless", harness_session=harness, cwd=worktree, persist=False
         )
     try:
         sessions.hold(slug, item, role, record, expect_turn=expect_turn)
     except PermissionError as e:
-        sessions.close(record, "left")
         raise Refused(str(e)) from e
+    sessions.save(record)
     try:
         return start(slug, item, role, agent, model, spec, header, record, template, worktree, harness, resumes, retry)
     except (Stuck, Unsettled):
