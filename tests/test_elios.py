@@ -39,7 +39,7 @@ class Watch(Env):
         self.notices = os.path.join(self.tmp.name, "notices.txt")
         self.record = os.path.join(self.tmp.name, "record.txt")
         self.env["FAKE_RECORD"] = self.record
-        # Agents launched by an in-process tick inherit os.environ.
+
         patched = mock.patch.dict(os.environ, {"FAKE_RECORD": self.record})
         patched.start()
         self.addCleanup(patched.stop)

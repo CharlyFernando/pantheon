@@ -139,9 +139,9 @@ class Descriptions(Env):
         self.assertIn(os.path.join(self.home, "notes", "s-test.md"), prompt)
         for role in ("coder", "reviewer", "qa", "planner"):
             contract = self.ok(self.alpha, "role", role)
-            self.assertIn("sin interfaz, postea y termina", contract)
-            self.assertIn("Con interfaz", contract)
-            self.assertIn("inbox --session", contract)
+            self.assertIn("Publica y termina", contract)
+            self.assertNotIn("Con interfaz", contract)
+            self.assertIn("no ejecutes join, wait ni inbox", contract)
 
 
 class Measurements(Env):

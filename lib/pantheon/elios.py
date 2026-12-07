@@ -316,7 +316,7 @@ class Elios:
         try:
             action(*args)
             self.errors.pop(key, None)
-        except Exception as e:  # one broken item must not stop the watch
+        except Exception as e:
             text = f"{type(e).__name__}: {e}"
             if self.errors.get(key) != text:
                 self.errors[key] = text
