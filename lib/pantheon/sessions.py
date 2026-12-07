@@ -91,7 +91,7 @@ def new_id():
             return candidate
 
 
-def create(agent, role, repo=None, item=None, model=None, mode="interactive", harness_session=None, pid=None, cwd=None):
+def create(agent, role, repo=None, item=None, model=None, mode="interactive", harness_session=None, pid=None, cwd=None, persist=True):
     if agent not in known_agents():
         raise ValueError(f"agents are {', '.join(known_agents())}")
     if mode not in MODES:
@@ -112,7 +112,8 @@ def create(agent, role, repo=None, item=None, model=None, mode="interactive", ha
         "started": now,
         "heartbeat": now,
     }
-    save(record)
+    if persist:
+        save(record)
     return record
 
 
@@ -175,10 +176,15 @@ def status(record, now=None):
     return "alive" if alive(record, now) else "stale"
 
 
-def touch(record, **changes):
-    """Save the record with a fresh heartbeat and the given changes."""
+def touch(record, persist=True, **changes):
+    """Save the record with a fresh heartbeat and the given changes.
+
+    `persist=False` returns the updated record without writing it, so a caller
+    can take the item first and only then persist the session.
+    """
     record = {**record, **changes, "heartbeat": stamp()}
-    save(record)
+    if persist:
+        save(record)
     return record
 
 
@@ -204,16 +210,29 @@ def holder_alive(header, now=None):
     return holder if alive(record, now) else ""
 
 
-def hold(slug, item, role, record):
-    """Make `record` the holder of the item; PermissionError when it may not."""
+def hold(slug, item, role, record, expect_turn=None, save_record=None):
+    """Make `record` the holder of the item; PermissionError when it may not.
+
+    `expect_turn` (a UI's `--expect-turn`) is checked under this lock, before
+    the item is taken, so a dispatch never launches over a turn that changed.
+    `save_record` (a not-yet-persisted session, from dispatch) is written under
+    the same lock, after the claim is accepted and before the holder is
+    published, so no watcher can see a holder whose session does not exist.
+    """
     from . import board
 
     with store.locked(slug):
         header, history = store.read(slug, item)
+        if expect_turn is not None and header.get("turn", "0") != str(expect_turn):
+            raise PermissionError(
+                f"{slug}/{item} moved to turn {header.get('turn', '0')} since it showed turn {expect_turn}; refresh and try again"
+            )
         board.check_claim(
             header, role, record["id"], holder_alive(header), record.get("model"), history,
             store.load_config().get("models", {}).get("aliases", {}),
         )
+        if save_record is not None:
+            save(save_record)
         header["holder"] = record["id"]
         store.write(slug, item, header, history)
 

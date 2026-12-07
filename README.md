@@ -401,6 +401,13 @@ Los tokens reales de proveedor **no están medidos**: corresponden a PLAN-V03.
 | `authorship` | Busca atribución a agentes en un texto o commit (`--file`, `-m`, `--commit`) |
 | `repos` | Repositorios con board |
 
+Contrato JSON para la UI: `list`, `show`, `sessions`, `alerts` y `ready`
+aceptan `--json` y devuelven `{"schema": 1, …}`; son lecturas puras que no
+escriben ni asientan sesiones. `list --json` añade `state` por ítem y
+`list --json --all` incluye los terminados. Las escrituras del humano
+(`post --role human`, `approve`, `revoke`, `note` y `dispatch`) aceptan
+`--expect-turn N` y se rechazan sin efectos si el turno cambió.
+
 Un ítem se referencia como `ITEM` dentro de su repositorio o como
 `repo/ITEM` desde cualquier lugar. `pantheon <comando> --help` documenta
 todas las opciones.

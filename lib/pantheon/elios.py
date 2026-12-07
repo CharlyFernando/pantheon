@@ -231,8 +231,8 @@ def crash_report(record, cause, log_text, history=()):
         shown = "\n".join("    " + line[:LINE_WIDTH] for line in lines)
     elif record.get("agent") == "claude":
         shown = (
-            "    (sin líneas útiles: Claude corre con --output-format json y escribe su resultado solo al terminar, "
-            "así que un intento colgado o cortado deja el log vacío)"
+            "    (sin líneas útiles: Claude corre con --output-format stream-json y escribe su resultado como eventos en vivo, "
+            "así que un intento colgado o cortado puede dejar el log sin el resultado final)"
         )
     else:
         shown = "    (sin líneas útiles: el agente no escribió nada en el log de este intento)"
