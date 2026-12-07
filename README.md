@@ -357,6 +357,47 @@ Sin eventos de uso se informa «sin datos», no cero inventado.
 El lanzamiento normal mantiene herramientas y configuración del humano;
 no se presupone una mejora de caché por ordenar el prompt.
 
+### Uso y costo (`usage`)
+
+`usage [PLAN] --json` publica el modelo de datos (`usage_schema: 1`) que también
+imprime el informe de texto: `days` con los días UTC medidos; `groups`, un
+registro por día, ítem, plan, rol y `agent:model` con `attempts`, `tokens`
+(input no cacheado, output, cache_read, cache_write, thinking, requests),
+`unmeasured` por campo, `coverage` y `cost`; `items` con todos los intentos
+de cada ítem y su desglose por rol; y `cohorts`, una por `(repo, plan)`
+con sus campos `repo` y `plan`, y con `items`
+(attempted/passed/failed/abandoned), `spend` y `unsuccessful_spend`
+(fallidos y abandonados, incluidos en el gasto de la cohorte y separados),
+`cost_per_passed`, `success`, `rounds` y `retries` como numerador,
+denominador y `rate`, más `coverage`. Un ítem sin plan no forma cohorte:
+sigue en `items` y en `groups`, pero no entra en ningún costo por `PASSED`
+comparable.
+
+`rounds` usa la ronda del ítem (`round`) y `retries` cuenta los intentos
+repetidos de un mismo rol dentro del ítem, no los reintentos de Elios ni
+las rondas de revisión. `abandoned` es un ítem con veredicto
+`NEEDS_DECISION`: su gasto se incluye en la cohorte y se separa en
+`unsuccessful_spend`, y vuelve a `open` si el humano lo reanuda, así que
+no es un cierre definitivo. `groups[].attempts` cuenta el intento una vez
+en cada grupo `agent:model`: un intento con `by_model` de dos modelos
+aparece en dos grupos, mientras `items[].attempts` lo cuenta una sola vez.
+Un `cost` es
+`{amount, currency, complete, reasons}`: `amount` es `null` con el motivo
+(`sin precio` o `sin datos`) cuando falta una tarifa de una categoría
+medida o el uso no se midió; nunca se rellena con cero. Un total con
+cobertura o precios parciales lleva `complete: false` y no se usa para
+declarar ahorro: `cost_per_passed` queda en `null` y el texto dice
+«parcial». Cada intento se cotiza con el `agent:model` que registró, así
+que cambiar el reparto no reescribe el gasto histórico.
+
+Las tarifas no viven en el código: se configuran en `[prices."agent:model"]`
+en USD por millón de tokens, con `currency`, `unit = "per_million_tokens"`
+y una tarifa no negativa por categoría presente (`input`, `output`,
+`cache_read`, `cache_write`). Si la escritura de caché depende de su TTL,
+`cache_write_ttl = { "5m" = r, "1h" = r }` la tarifa por bucket; una
+categoría medida sin tarifa es `sin precio`. Sin `[prices]`, el uso se
+muestra completo pero el costo es `sin precio`.
+
 Para repetir la comparación local del paso 7:
 
 ```bash
@@ -386,6 +427,7 @@ Los tokens reales de proveedor **no están medidos**: corresponden a PLAN-V03.
 | `list` | Estado de los ítems; oculta los terminados (`--all`: todos los repositorios y los terminados) |
 | `ready [PLAN]` | Estado de los pasos de cada plan |
 | `status PLAN` | Dashboard del plan: pasos, reparto, ronda, veredicto, avisos y tokens |
+| `usage [PLAN]` | Uso y costo estimado por ítem, plan, rol, agente:modelo y día UTC (`--json`, `--all`) |
 | `approve ITEM` | Aprueba el ítem para dispatch con su reparto (`--cast`, `--dispatch`); un plan, con `--orchestrator` y `--cast-rule` |
 | `relaunch` / `extra-round` / `escalate ITEM` | Acciones del orquestador dentro de su mandato |
 | `batch PLAN` | Prueba juntas las ramas de una tanda en un clon temporal (`--run`, `--item`) |
@@ -401,9 +443,9 @@ Los tokens reales de proveedor **no están medidos**: corresponden a PLAN-V03.
 | `authorship` | Busca atribución a agentes en un texto o commit (`--file`, `-m`, `--commit`) |
 | `repos` | Repositorios con board |
 
-Contrato JSON para la UI: `list`, `show`, `sessions`, `alerts` y `ready`
-aceptan `--json` y devuelven `{"schema": 1, …}`; son lecturas puras que no
-escriben ni asientan sesiones. `list --json` añade `state` por ítem y
+Contrato JSON para la UI: `list`, `show`, `sessions`, `alerts`, `ready` y
+`usage` aceptan `--json` y devuelven `{"schema": 1, …}`; son lecturas puras
+que no escriben ni asientan sesiones. `list --json` añade `state` por ítem y
 `list --json --all` incluye los terminados. Las escrituras del humano
 (`post --role human`, `approve`, `revoke`, `note` y `dispatch`) aceptan
 `--expect-turn N` y se rechazan sin efectos si el turno cambió.
@@ -464,6 +506,19 @@ recheck_minutes = 30
 notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]
 # Repositorios en los que Elios vigila y avisa, pero no lanza agentes.
 notify_only = []
+
+# Precios para `usage`, por agente:modelo: moneda, unidad y tarifa por millón
+# de tokens de cada categoría facturable. Sin tarifa, la categoría es "sin precio".
+[prices."claude:claude-sonnet-5-5"]
+currency = "USD"
+unit = "per_million_tokens"
+input = 3.0
+output = 15.0
+cache_read = 0.3
+cache_write = 3.75
+# [prices."claude:claude-sonnet-5-5".cache_write_ttl]
+# "5m" = 3.75
+# "1h" = 6.0
 ```
 
 Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
