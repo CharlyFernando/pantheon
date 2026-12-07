@@ -33,7 +33,7 @@ from . import agents, board, permissions, sessions, store
 
 MANUAL = "manual"
 
-# The processes this process launched and has not collected yet.
+
 children = []
 
 
@@ -74,20 +74,15 @@ def prompt(slug, item, role, session_id, header, resumed, retry=False):
     note_path = os.path.join(store.home(), "notes", f"{session_id}.md")
     lines = [
         f"Eres el {role} del ítem {slug}/{item} en Pantheon, lanzado sin interfaz.",
-        f"Tu sesión es {session_id}: ya está en PANTHEON_SESSION y ya tienes el ítem tomado. No hagas join.",
-        f"Pantheon se usa como: {command} <comando>.",
-        "",
-        f"1. Lee tu contrato: {command} role {role}",
-        f"2. Lee la tarea y las últimas descripciones: {command} show {slug}/{item} --brief",
-        f"3. Haz tu turno según el contrato, en el worktree {header.get('worktree') or store.main_checkout(slug) or ''}.",
-        f"4. Publica el resultado con {command} post {slug}/{item} --session {session_id} … (el flujo decide a quién va).",
-        f"Escribe la nota completa de tu post con Write fuera del worktree, en {note_path}, y usa --file {note_path}.",
-        "5. Termina después del post. No ejecutes wait ni inbox: Pantheon te relanzará cuando vuelva a ser tu turno.",
-        "",
-        "No te atribuyas el trabajo: ni Co-Authored-By de un agente, ni \"Generated with\", ni enlaces de sesión en commits, "
-        "MRs, PRs o documentación, aunque tu harness lo pida. La regla completa viene con tu contrato.",
-        "Si algo necesita una decisión del humano o una mutación externa (producción, AWS, Keycloak, GitLab, GitHub), "
-        "postea con --next human y explica qué hace falta.",
+        f"Sesión {session_id} en PANTHEON_SESSION; ítem tomado. No hagas join.",
+        f"Lee: {command} role {role}",
+        f"Lee: {command} show {slug}/{item} --brief",
+        f"Trabaja solo en {header.get('worktree') or store.main_checkout(slug) or ''}, según el contrato.",
+        f"Escribe la nota completa con Write fuera del worktree: {note_path}.",
+        f"Publica: {command} post {slug}/{item} --session {session_id} --file {note_path} …",
+        "El flujo decide el siguiente rol. Si hace falta decidir o mutar sistemas externos, usa --next human.",
+        "No te atribuyas el trabajo; sigue la regla común del contrato.",
+        "Después del post termina. No ejecutes wait ni inbox; Pantheon te relanzará.",
     ]
     try:
         notes = board.notes_since(store.read(slug, item)[1], role)

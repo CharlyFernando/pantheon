@@ -1,85 +1,53 @@
-# PLAN-PANTHEON
+# Estado del plan de Pantheon
 
-## Goal
-
-Pantheon es el cerebro compartido de la máquina: un board global, por repo,
-donde cualquier agente (Claude Code, Gentle Shell, opencode, Codex,
-Antigravity) entra a una sesión con el rol que el humano le asigna y se
-coordina por turnos con los demás. Elios, un servicio en Python, hace la parte
-mecánica: relanza los turnos aprobados, vigila los leases y avisa al humano.
-
-## Decisions
-
-1. **Ubicación.** La skill vive en `~/.agents/skills/pantheon/` (repo git
-   propio) y se enlaza en las carpetas de skills de cada harness. Los datos van
-   en `~/.local/share/pantheon/boards/<repo>/` (`PANTHEON_HOME` lo cambia) y
-   la config en `~/.config/pantheon/config.toml`. No se migra agentsboard:
-   los repos que ya usan agentsboard conservan el suyo.
-2. **Repo.** Un repo se identifica por su git dir común, así que todos sus
-   worktrees (incluidos los de `~/.codex` y opencode) comparten el board. El
-   slug es el nombre del repo; `--repo` lo fija a mano.
-3. **Python de la librería estándar.** Toda la automatización y las tools
-   internas son Python ≥ 3.11 sin dependencias: config en TOML (`tomllib`),
-   sesiones en JSON, ítems en Markdown con cabecera `clave: valor`. Todo se
-   escribe de forma atómica y bajo un lock por repo.
-4. **Metadata mínima y útil.** Cada campo de la cabecera lo lee alguien
-   (agente, Elios, `status`). No se añade un campo que nadie consulte.
-5. **Agentes.** `claude`, `gentle` (Gentle Shell / pi), `opencode` y `codex`
-   corren sin interfaz; `codex` empieza con `enabled = false` (sin saldo).
-   `antigravity` es solo interactivo: el humano se une desde el IDE y Elios le
-   avisa cuando le toca.
-6. **Roles.** Son `human`, `orchestrator`, `planner`, `coder`, `reviewer` y
-   `qa`. Un agente no tiene rol fijo: lo toma al entrar a una sesión, asignado
-   por el humano. Solo `planner` y `coder` tienen agente por defecto, `claude`;
-   los demás roles se asignan siempre en el `cast`.
-7. **Reviewer y QA.** El reviewer solo revisa código (el diff y su contexto).
-   El QA verifica el comportamiento contra los criterios del paso. Ambos usan
-   un **modelo** distinto al del coder (el harness puede ser el mismo).
-8. **Flujo.** Por defecto `coder → reviewer → qa → human`; cada ítem puede
-   fijar el suyo con `--flow`.
-9. **Aprobación.** El humano aprueba el plan, y además cada ítem con su
-   `cast`; esa aprobación cubre todas las rondas del ítem, así que Elios
-   relanza al coder para corregir sin preguntar. Cada paso nuevo necesita su
-   propia aprobación. Nunca se lanza un agente sin `approved`.
-10. **Mutaciones externas.** Producción, AWS, Keycloak y las escrituras en
-    GitLab o GitHub van al humano como `! comando`. Pantheon solo lee del forge
-    (`glab`, `gh`), detectado por el host del remote (tabla `[forges]`).
-11. **Notificaciones.** `notify-send`, que muestra el shell de Caelestia. Los
-    cambios de escritorio van en los archivos de usuario
-    (`~/.config/caelestia/hypr-user.*`), nunca en el clon `~/caelestia`.
+La versión de fiabilidad PLAN-V02 se gestiona en el board. Este archivo
+resume lo implementado y lo que sigue fuera; no sustituye su aprobación.
 
 ## Steps
 
-1. **Núcleo.** Board global por repo: ítems, turnos, rondas y planes de
-   agentsboard generalizados, con la metadata nueva (`repo`, `title`, `forge`,
-   `created`, `updated`), referencias `repo/ITEM`, `list` e `inbox` de todos
-   los repos, y lock de escritura. Depende de: nada.
-2. **Sesiones y roles.** `join`/`leave`/`heartbeat`, registro en
-   `sessions/<id>.json`, contratos en `roles/<rol>.md`, identidad por turno
-   (`rol@agente [sesión]`) y `claim`. El lease es el heartbeat de la
-   sesión: el ítem solo guarda `holder`, válido mientras la sesión viva.
+Pasos originales, con su estado actual. Los pasos 7–9 siguen fuera de PLAN-V02.
+
+1. **Núcleo — hecho.** Board compartido por repositorio, turnos, rondas,
+   metadata y escrituras protegidas. Depende de: nada.
+2. **Sesiones y roles — hecho.** Identidad, contratos, heartbeat y claim.
    Depende de: 1.
-3. **Flujos.** Los seis roles, el rol QA con `PASSED`/`FAILED`, `--flow` por
-   ítem y la regla de modelo distinto. Depende de: 2.
-4. **Dependencias del plan.** `needs` por paso y `ready`, que lista lo que
-   puede empezar. Depende de: 1.
-5. **Dispatch.** `cast` y `approve` por ítem, creación del worktree según la
-   convención, y lanzamiento o reanudación del agente sin interfaz a partir de
-   `config.toml`. Depende de: 2, 3 y 4.
-6. **Elios.** Servicio de usuario de systemd: relanzar turnos aprobados, leases
-   vencidos, desbloqueo de pasos y notificaciones. Lanza cada turno una vez
-   por aprobación y no reintenta tras una caída: avisa. Mantiene el lease de
-   un agente sin interfaz mientras su proceso corra. `notify_only` excluye
-   repos del lanzamiento. Su estado va en `elios.json`, no en los ítems, y
-   detenerlo no detiene a los agentes (`KillMode=process`). Depende de: 5.
-7. **Status, forge y archive.** `status` global, estado del MR/PR con
-   `glab`/`gh` (solo lectura) y `archive` con sugerencia de worktrees a
-   borrar. Depende de: 1.
-8. **Bootstrap y escritorio.** `pantheon bootstrap` (enlaces de la skill,
-   comando en `~/.local/bin`, línea en los AGENTS/CLAUDE/GEMINI globales) y
-   atajo de Hyprland que abre `status`. Depende de: 6 y 7.
-9. **Portabilidad.** Que Pantheon funcione en cualquier distro de Linux, en
-   macOS y en Windows: rutas por plataforma (XDG en Unix, `%APPDATA%` y
-   `%LOCALAPPDATA%` en Windows), lock de archivos y vida de procesos sin
-   depender de `fcntl` ni de señales POSIX, lanzamiento de agentes en Windows,
-   y la suite de tests en las tres plataformas. Depende de: 5.
+3. **Flujos — hecho.** Roles y modelos distintos frente a coders y ayudantes;
+   commits y veredictos sobre el mismo SHA. Depende de: 2.
+4. **Dependencias del plan — hecho.** Plan versionado, aprobación humana,
+   dependencias y ready. Depende de: 1.
+5. **Dispatch — hecho.** Reparto aprobado, permisos por rol, grupo de procesos,
+   stdin cerrado, conversación retomada y sin superposición. Depende de: 2, 3, 4.
+6. **Elios — hecho.** Un reintento por caída, timeout del grupo, informes,
+   alertas, saldo/cuota y servicio con PATH de instalación. Depende de: 5.
+7. **Status, forge y archive — fuera.** Falta estado global del forge y
+   archivado; `status PLAN` local ya existe. Depende de: 1.
+8. **Bootstrap y escritorio — fuera.** Enlaces automáticos y atajo de estado.
+   Depende de: 6, 7.
+9. **Portabilidad — fuera.** macOS y Windows sin dependencias POSIX y suite
+   verificada en esas plataformas. Depende de: 5.
+
+PLAN-V02 incorpora además descripciones por rol y `show --brief`, uso de tokens
+por intento sin inventar datos ausentes, autoría sin firmas de agentes,
+orquestador con mandato/reparto por dificultad, base y merges de dependencias,
+escalado/ronda extra y prueba de tandas. La entrega se registra con `--mr`
+o nota `delivery`, sin publicación automática.
+
+## Paso actual: PLAN-V02, 7
+
+Simplificar SKILL, README y contratos; quitar código y tests muertos;
+comparar el tamaño del lanzamiento y `show --brief` del mismo plan de juguete.
+Los tokens estimados no son consumo real de proveedor: esa medición queda
+para PLAN-V03. Este paso no se declara revisado ni pasado hasta sus veredictos.
+
+## Fuera de esta versión
+
+- Estado global del forge, consulta GitLab/GitHub y archivado de ítems/worktrees.
+- Bootstrap automático de skills, comando global y atajo de escritorio.
+- Portabilidad verificada en macOS y Windows (se usan fcntl y señales POSIX).
+- Etapa `verify`, checkout limpio, campo `author_models`, exigir otro proveedor,
+  ID de conversación declarado por el agente, `log ITEM` y `wait --handed-to`.
+- README en inglés, demo pública y caso real.
+
+El humano conserva aprobación/cambio del plan y regla, push, PR, merge,
+deploy y toda mutación externa. Los permisos previenen errores, no agentes
+maliciosos que comparten el usuario del sistema.

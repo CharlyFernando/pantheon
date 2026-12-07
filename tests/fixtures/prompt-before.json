@@ -1,0 +1,78 @@
+{
+  "method": "Unicode characters; estimated tokens = ceil(characters/4); fixed paths/session/time; first turn, no commit yet; TOY imported unchanged",
+  "provider_tokens": "NOT MEASURED",
+  "roles": {
+    "planner": {
+      "launch": {
+        "characters": 1349,
+        "estimated_tokens": 338
+      },
+      "brief": {
+        "characters": 599,
+        "estimated_tokens": 150
+      },
+      "contract": {
+        "characters": 2608,
+        "estimated_tokens": 652
+      },
+      "launch_plus_brief": {
+        "characters": 1948,
+        "estimated_tokens": 487
+      }
+    },
+    "coder": {
+      "launch": {
+        "characters": 1351,
+        "estimated_tokens": 338
+      },
+      "brief": {
+        "characters": 730,
+        "estimated_tokens": 183
+      },
+      "contract": {
+        "characters": 2990,
+        "estimated_tokens": 748
+      },
+      "launch_plus_brief": {
+        "characters": 2081,
+        "estimated_tokens": 521
+      }
+    },
+    "reviewer": {
+      "launch": {
+        "characters": 1357,
+        "estimated_tokens": 340
+      },
+      "brief": {
+        "characters": 730,
+        "estimated_tokens": 183
+      },
+      "contract": {
+        "characters": 3041,
+        "estimated_tokens": 761
+      },
+      "launch_plus_brief": {
+        "characters": 2087,
+        "estimated_tokens": 522
+      }
+    },
+    "qa": {
+      "launch": {
+        "characters": 1345,
+        "estimated_tokens": 337
+      },
+      "brief": {
+        "characters": 730,
+        "estimated_tokens": 183
+      },
+      "contract": {
+        "characters": 2770,
+        "estimated_tokens": 693
+      },
+      "launch_plus_brief": {
+        "characters": 2075,
+        "estimated_tokens": 519
+      }
+    }
+  }
+}

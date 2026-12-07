@@ -942,7 +942,7 @@ def cmd_sessions(args):
                 record.get("heartbeat", ""),
             )
         )
-    table(("SESSION", "AGENT", "MODEL", "ROLE", "ITEM", "MODE", "STATE", "HEARTBEAT"), rows)
+    print("\n".join(dashboard.table(("SESSION", "AGENT", "MODEL", "ROLE", "ITEM", "MODE", "STATE", "HEARTBEAT"), rows)))
     return 0
 
 
@@ -959,12 +959,6 @@ def holder_cell(header):
     if not holder:
         return ""
     return holder if sessions.holder_alive(header) else f"{holder} (stale)"
-
-
-def table(columns, rows):
-    widths = [max(len(str(row[i])) for row in [columns] + rows) for i in range(len(columns))]
-    for row in [columns] + rows:
-        print("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
 def plan_cell(header):
@@ -1015,7 +1009,7 @@ def cmd_list(args):
         for slug, name, h, history in shown
         if (slug, name) not in hidden
     ]
-    table(("ITEM", "TITLE", "TURN", "NEXT", "HOLDER", "VERDICT", "MR", "PLAN", "UPDATED"), rows)
+    print("\n".join(dashboard.table(("ITEM", "TITLE", "TURN", "NEXT", "HOLDER", "VERDICT", "MR", "PLAN", "UPDATED"), rows)))
     if hidden:
         print(f"{len(hidden)} finished item(s) hidden; list --all shows them")
     return 0
@@ -1198,7 +1192,7 @@ def cmd_ready(args):
         if not rows:
             print("no steps: write them as a numbered list under ## Steps")
             continue
-        table(("STEP", "TITLE", "NEEDS", "ITEM", "STATE", "DETAIL"), rows)
+        print("\n".join(dashboard.table(("STEP", "TITLE", "NEEDS", "ITEM", "STATE", "DETAIL"), rows)))
     if not targets:
         print("no plans")
     return 0
