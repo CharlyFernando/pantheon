@@ -6,6 +6,7 @@ the current repo, or at every repo outside git or with `--all`.
 """
 
 import argparse
+import json
 import os
 import secrets
 import subprocess
@@ -109,6 +110,30 @@ def read_existing(slug, item):
         return store.read(slug, item)
     except FileNotFoundError as e:
         raise Failure(f"no item {slug}/{item}") from e
+
+
+def emit_json(payload):
+    """Print the `schema: 1` envelope of a read command."""
+    print(json.dumps({"schema": 1, **payload}, ensure_ascii=False))
+
+
+def guard_turn(header, args):
+    """Refuse a stale human write: --expect-turn N must be the item's current turn."""
+    expected = getattr(args, "expect_turn", None)
+    if expected is not None and header.get("turn", "0") != str(expected):
+        raise Failure(
+            f"{header.get('repo', '')}/{header.get('item', '')} moved to turn {header.get('turn', '0')} "
+            f"since it showed turn {expected}; refresh and try again"
+        )
+
+
+def item_state(header):
+    """The lifecycle state of an item: `finished`, `approved`, `draft` or `active`."""
+    if plans.finished(header):
+        return "finished"
+    if header.get("kind") == "plan":
+        return "approved" if board.plan_approved(header) else "draft"
+    return "active"
 
 
 def text_of(args):
@@ -364,6 +389,7 @@ def cmd_approve(args):
         raise Failure("approve is the human's, or an orchestrator's inside its mandate")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        guard_turn(header, args)
         if not board.has_description(header, history):
             raise Failure(
                 f"{slug}/{item} has no description: the human or the orchestrator writes the task "
@@ -416,6 +442,7 @@ def approve_mandate(args, slug, item):
         raise Failure("--cast and --dispatch approve an item; a mandate approves a plan")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        guard_turn(header, args)
         if header.get("kind") != "plan":
             raise Failure(f"{item} is not a plan: --orchestrator and --cast-rule approve a plan")
         if header.get("plan_version", "0") == "0":
@@ -460,6 +487,7 @@ def cmd_revoke(args):
     slug, item = resolve(args.item, args.repo)
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        guard_turn(header, args)
         header["approved"] = ""
         header["approval"] = ""
         header, history = board.apply_note(header, history, "human", "Dispatch approval revoked.")
@@ -479,7 +507,9 @@ def dispatch_one(slug, item, dry_run):
 
 def cmd_dispatch(args):
     slug, item = resolve(args.item, args.repo)
-    read_existing(slug, item)
+    with store.locked(slug):
+        header, _ = read_existing(slug, item)
+        guard_turn(header, args)
     return dispatch_one(slug, item, args.dry_run)
 
 
@@ -513,6 +543,14 @@ def cmd_alerts(args):
         if args.item and args.item not in (name, f"{slug}/{name}"):
             continue
         rows += [(stamp, f"{slug}/{name}", author, text) for stamp, author, text in board.keyed_notes(history, "alert")]
+    if getattr(args, "json", False):
+        emit_json({
+            "alerts": [
+                {"stamp": stamp, "item": ref, "author": author, "text": text}
+                for stamp, ref, author, text in sorted(rows)
+            ]
+        })
+        return 0
     for stamp, ref, author, text in sorted(rows):
         print(f"{stamp}  {ref}  {author}: {text}")
     if not rows:
@@ -610,6 +648,7 @@ def cmd_post(args):
         refuse_attribution(slug, item, args.commit)
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        guard_turn(header, args)
         before = dict(header)
         try:
             mandate = orchestrator.mandate_of(slug, header)
@@ -703,6 +742,7 @@ def cmd_note(args):
         raise Failure(f"a {args.key} note is the human's")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        guard_turn(header, args)
         try:
             if role == "orchestrator":
                 orchestrator.require(slug, header, record)
@@ -924,7 +964,8 @@ def cmd_leave(args):
 
 def cmd_sessions(args):
     rows = []
-    sessions.settle_all()
+    if not getattr(args, "json", False):
+        sessions.settle_all()
     for record in sessions.every():
         state = sessions.status(record)
         if state in ("left", "finished") and not args.all:
@@ -942,6 +983,23 @@ def cmd_sessions(args):
                 record.get("heartbeat", ""),
             )
         )
+    if getattr(args, "json", False):
+        emit_json({
+            "sessions": [
+                {
+                    "session": row[0],
+                    "agent": row[1],
+                    "model": row[2],
+                    "role": row[3],
+                    "item": row[4],
+                    "mode": row[5],
+                    "state": row[6],
+                    "heartbeat": row[7],
+                }
+                for row in rows
+            ]
+        })
+        return 0
     print("\n".join(dashboard.table(("SESSION", "AGENT", "MODEL", "ROLE", "ITEM", "MODE", "STATE", "HEARTBEAT"), rows)))
     return 0
 
@@ -994,20 +1052,40 @@ def cmd_list(args):
         if not args.role or h.get("next") == args.role
     ]
     hidden = [] if args.all else [(slug, name) for slug, name, h, _ in shown if plans.finished(h)]
-    rows = [
-        (
-            f"{slug}/{name}",
-            short(h.get("title", ""), 32),
-            h.get("turn", ""),
-            h.get("next", ""),
-            holder_cell(h),
-            h.get("verdict", ""),
-            delivered_cell(h, history),
-            plan_cell(h),
-            h.get("updated", ""),
-        )
+    records = [
+        {
+            "item": f"{slug}/{name}",
+            "repo": slug,
+            "name": name,
+            "title": h.get("title", ""),
+            "turn": h.get("turn", ""),
+            "next": h.get("next", ""),
+            "holder": holder_cell(h),
+            "verdict": h.get("verdict", ""),
+            "mr": delivered_cell(h, history),
+            "plan": plan_cell(h),
+            "updated": h.get("updated", ""),
+            "state": item_state(h),
+        }
         for slug, name, h, history in shown
         if (slug, name) not in hidden
+    ]
+    if getattr(args, "json", False):
+        emit_json({"items": records, "hidden": len(hidden)})
+        return 0
+    rows = [
+        (
+            record["item"],
+            short(record["title"], 32),
+            record["turn"],
+            record["next"],
+            record["holder"],
+            record["verdict"],
+            record["mr"],
+            record["plan"],
+            record["updated"],
+        )
+        for record in records
     ]
     print("\n".join(dashboard.table(("ITEM", "TITLE", "TURN", "NEXT", "HOLDER", "VERDICT", "MR", "PLAN", "UPDATED"), rows)))
     if hidden:
@@ -1153,6 +1231,23 @@ def cmd_batch(args):
 def cmd_show(args):
     slug, item = resolve(args.item, args.repo)
     header, history = read_existing(slug, item)
+    if getattr(args, "json", False):
+        payload = {
+            "item": f"{slug}/{item}",
+            "header": header,
+            "history": board.brief_history(history) if args.brief else history,
+        }
+        context = plan_context(slug, header)
+        if context:
+            payload["plan_context"] = context
+        if args.brief and header.get("commit"):
+            result = subprocess.run(
+                ("git", "show", "--stat", "--oneline", header["commit"], "--"),
+                cwd=header.get("worktree") or store.main_checkout(slug), capture_output=True, text=True,
+            )
+            payload["stat"] = result.stdout if result.returncode == 0 else result.stderr
+        emit_json(payload)
+        return 0
     print(store.render(header, board.brief_history(history) if args.brief else history), end="")
     if args.brief and header.get("commit"):
         result = subprocess.run(
@@ -1175,19 +1270,47 @@ def cmd_ready(args):
             raise Failure(f"{args.plan} is not a plan")
     else:
         targets = [(s, n, h) for s, n, h, _ in store.items(scope(args)) if h.get("kind") == "plan"]
-    for index, (slug, name, header) in enumerate(targets):
-        if index:
-            print()
+    plans_data = []
+    for slug, name, header in targets:
         state = "approved" if board.plan_approved(header) else "not approved"
-        print(f"===== plan {slug}/{name} v{header.get('plan_version', '0')} ({state}) =====")
         try:
             titles = {n: t for n, (t, _) in plans.parse_steps(store.read_plan(slug, name)).items()}
         except (OSError, ValueError):
             titles = {}
         pairs = [(n, h) for _, n, h, _ in store.items([slug])]
+        plans_data.append(
+            (slug, name, header, state, titles, plans.step_states(header, pairs))
+        )
+    if getattr(args, "json", False):
+        emit_json({
+            "plans": [
+                {
+                    "plan": f"{slug}/{name}",
+                    "version": header.get("plan_version", "0"),
+                    "state": state,
+                    "steps": [
+                        {
+                            "step": step,
+                            "title": titles.get(step, ""),
+                            "needs": list(needs),
+                            "item": item_name,
+                            "state": step_state,
+                            "detail": detail,
+                        }
+                        for step, needs, item_name, step_state, detail in steps
+                    ],
+                }
+                for slug, name, header, state, titles, steps in plans_data
+            ]
+        })
+        return 0
+    for index, (slug, name, header, state, titles, steps) in enumerate(plans_data):
+        if index:
+            print()
+        print(f"===== plan {slug}/{name} v{header.get('plan_version', '0')} ({state}) =====")
         rows = [
-            (str(step), short(titles.get(step, ""), 40), ",".join(map(str, needs)), item, state_, detail)
-            for step, needs, item, state_, detail in plans.step_states(header, pairs)
+            (str(step), short(titles.get(step, ""), 40), ",".join(map(str, needs)), item_name, step_state, detail)
+            for step, needs, item_name, step_state, detail in steps
         ]
         if not rows:
             print("no steps: write them as a numbered list under ## Steps")
@@ -1254,6 +1377,7 @@ def parser():
     post.add_argument("--mr", help="record the MR or PR number")
     post.add_argument("-m", "--message")
     post.add_argument("--file")
+    post.add_argument("--expect-turn", type=int, help="refuse the action if the item's turn is not this number")
     post.set_defaults(run=cmd_post)
 
     wait = commands.add_parser("wait", parents=[common, actor], help="block until the turn is yours")
@@ -1266,6 +1390,7 @@ def parser():
     show = commands.add_parser("show", parents=[common], help="print an item with its history")
     show.add_argument("item")
     show.add_argument("--brief", action="store_true")
+    show.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     show.set_defaults(run=cmd_show)
 
     inbox = commands.add_parser("inbox", parents=[common, actor], help="block until any item is yours")
@@ -1278,11 +1403,13 @@ def parser():
     listing = commands.add_parser("list", parents=[common], help="every item's turn without waiting")
     listing.add_argument("--role", choices=board.ROLES)
     listing.add_argument("--all", action="store_true", help="every repo, and the finished items it hides otherwise")
+    listing.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     listing.set_defaults(run=cmd_list)
 
     ready = commands.add_parser("ready", parents=[common], help="the steps of each approved plan and which can start")
     ready.add_argument("plan", nargs="?", help="one plan; default: every plan in scope")
     ready.add_argument("--all", action="store_true", help="every repo")
+    ready.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     ready.set_defaults(run=cmd_ready)
 
     repos = commands.add_parser("repos", help="every repo with a board")
@@ -1303,6 +1430,7 @@ def parser():
     note.add_argument("-m", "--message")
     note.add_argument("--file")
     note.add_argument("--key", choices=("delivery",), help="the human records the delivery of a finished item")
+    note.add_argument("--expect-turn", type=int, help="refuse the action if the item's turn is not this number")
     note.set_defaults(run=cmd_note)
 
     approve = commands.add_parser(
@@ -1319,6 +1447,7 @@ def parser():
         help="a plan: 'baja=a:m media=a:m alta=a:m muy-alta=a:m checkers=a:m,a:m'",
     )
     approve.add_argument("--base", help="a plan: the commit its steps start from (default HEAD of the main checkout)")
+    approve.add_argument("--expect-turn", type=int, help="refuse the action if the item's turn is not this number")
     approve.set_defaults(run=cmd_approve)
 
     status = commands.add_parser("status", parents=[common], help="a plan's dashboard: steps, cast, rounds, verdicts, alerts, tokens")
@@ -1344,11 +1473,13 @@ def parser():
 
     revoke = commands.add_parser("revoke", parents=[common], help="withdraw an item's dispatch approval")
     revoke.add_argument("item")
+    revoke.add_argument("--expect-turn", type=int, help="refuse the action if the item's turn is not this number")
     revoke.set_defaults(run=cmd_revoke)
 
     launch = commands.add_parser("dispatch", parents=[common], help="launch the agent whose turn it is (needs approve)")
     launch.add_argument("item")
     launch.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
+    launch.add_argument("--expect-turn", type=int, help="refuse the action if the item's turn is not this number")
     launch.set_defaults(run=cmd_dispatch)
 
     watcher = commands.add_parser("elios", help="watch every board: launch approved turns, free dead sessions' items, notify")
@@ -1361,6 +1492,7 @@ def parser():
     alerts = commands.add_parser("alerts", parents=[common], help="what Elios and the orchestrator did and why: their `alert` notes")
     alerts.add_argument("item", nargs="?", help="one item; default: every item in scope")
     alerts.add_argument("--all", action="store_true", help="every repo")
+    alerts.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     alerts.set_defaults(run=cmd_alerts)
 
     claim = commands.add_parser("claim", parents=[common, actor], help="hold an item whose turn is yours")
@@ -1381,6 +1513,7 @@ def parser():
 
     listing_sessions = commands.add_parser("sessions", help="every live or stale session")
     listing_sessions.add_argument("--all", action="store_true", help="also the sessions that left")
+    listing_sessions.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     listing_sessions.set_defaults(run=cmd_sessions)
 
     author = commands.add_parser("authorship", help="check a text or a commit for agent attribution")

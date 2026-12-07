@@ -48,7 +48,7 @@ SANDBOX_OVERRIDE = 'sandbox_mode="{sandbox}"'
 
 BUILTIN = {
     "claude": {
-        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "json", "{prompt}"],
+        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "stream-json", "{prompt}"],
     },
     "gentle": {
         "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
@@ -87,10 +87,10 @@ def definitions():
                 template = list(template)
                 if "--output-format" in template:
                     at = template.index("--output-format")
-                    template[at + 1:at + 2] = ["json"]
+                    template[at + 1:at + 2] = ["stream-json"]
                 else:
                     at = template.index("{prompt}") if "{prompt}" in template else len(template)
-                    template[at:at] = ["--output-format", "json"]
+                    template[at:at] = ["--output-format", "stream-json"]
                 spec[mode] = template
         if spec["resume"] is None:
             spec["resume"] = derive_resume(spec["launch"])

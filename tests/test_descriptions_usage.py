@@ -58,7 +58,7 @@ class Descriptions(Env):
             target.write('[agents.claude]\nlaunch = ["claude", "-p", "--session-id", "{session}", "{prompt}"]\n')
         for mode in ("launch", "resume"):
             template = agents.definition("claude")[mode]
-            self.assertEqual(template[template.index("--output-format") + 1], "json")
+            self.assertEqual(template[template.index("--output-format") + 1], "stream-json")
         for role in ("coder", "reviewer", "qa", "planner"):
             path = permissions.write_settings("s-note", role, "alpha")
             settings = json.loads(Path(path).read_text())
