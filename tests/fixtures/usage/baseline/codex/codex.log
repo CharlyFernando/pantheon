@@ -1,0 +1,17 @@
+
+===== 2026-12-01T10:00:00Z coder@codex [s-cccccc] on alpha/X
+$ codex exec --json <prompt>
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-0000000000c1"}
+{"type":"turn.completed","usage":{"input_tokens":2500,"cached_input_tokens":1000,"cache_write_input_tokens":0,"output_tokens":120,"reasoning_output_tokens":60}}
+
+===== 2026-12-01T11:00:00Z coder@codex [s-cccccc] on alpha/X
+$ codex exec resume --json 00000000-0000-4000-8000-0000000000c1 <prompt>
+{"type":"turn.completed","usage":{"input_tokens":6000,"cached_input_tokens":4000,"cache_write_input_tokens":0,"output_tokens":260,"reasoning_output_tokens":100}}
+
+===== 2026-12-01T12:00:00Z coder@codex [s-cccccc] on alpha/X
+$ codex exec resume --json 00000000-0000-4000-8000-0000000000c1 <prompt>
+{"type":"thread.start
+
+===== 2026-12-01T12:10:00Z coder@codex [s-cccccc] on alpha/X
+$ codex exec resume --json 00000000-0000-4000-8000-0000000000c1 <prompt>
+{"type":"turn.completed","usage":{"input_tokens":9000,"cached_input_tokens":6500,"cache_write_input_tokens":0,"output_tokens":400,"reasoning_output_tokens":150}}

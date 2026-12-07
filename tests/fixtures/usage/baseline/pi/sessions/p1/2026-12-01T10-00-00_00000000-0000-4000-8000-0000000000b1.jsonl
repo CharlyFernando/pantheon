@@ -1,0 +1,5 @@
+{"type":"session","id":"e0","timestamp":"2026-12-01T10:00:00.000Z"}
+{"type":"message","id":"e1","timestamp":"2026-12-01T10:00:30.000Z","message":{"role":"user","content":"sanitized"}}
+{"type":"message","id":"e2","timestamp":"2026-12-01T10:01:00.000Z","message":{"role":"assistant","provider":"deepseek","model":"deepseek-v4-pro","usage":{"input":100,"output":40,"cacheRead":900,"cacheWrite":0,"cost":{"total":0.002}}}}
+{"type":"message","id":"e3","timestamp":"2026-12-01T10:02:00.000Z","message":{"role":"assistant","provider":"deepseek","model":"deepseek-v4-pro","usage":{"input":50,"output":30,"cacheRead":1200,"cacheWrite":0,"cost":{"total":0.001}}}}
+{"type":"message","id":"e4","timestamp":"2026-12-01T11:01:00.000Z","message":{"role":"assistant","provider":"deepseek","model":"deepseek-v4-pro","usage":{"input":20,"output":10,"cacheRead":1500,"cacheWrite":0,"cost":{"total":0.0005}}}}

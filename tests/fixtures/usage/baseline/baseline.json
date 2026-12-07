@@ -1,0 +1,579 @@
+{
+ "claude": [
+  {
+   "agent": "claude",
+   "alternate": {
+    "cumulative": false,
+    "note": "misma actividad: no se suma",
+    "source": "json",
+    "tokens": {
+     "cache_read": 4500,
+     "cache_write": 2100,
+     "input": 6,
+     "output": 90
+    }
+   },
+   "attempt": 1,
+   "by_model": {
+    "claude-haiku-5-5": {
+     "cache_read": 500,
+     "cache_write": 100,
+     "input": 2,
+     "output": 20
+    },
+    "claude-sonnet-5-5": {
+     "cache_read": 4000,
+     "cache_write": 2000,
+     "input": 4,
+     "output": 70
+    }
+   },
+   "cache_write_ttl": {
+    "1h": 2000,
+    "5m": 100
+   },
+   "context": {
+    "first": 3003,
+    "max": 3003
+   },
+   "cost_reported": 0.05,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000a1",
+   "interval": {
+    "end": "2026-12-01T10:05:00Z",
+    "start": "2026-12-01T10:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "0",
+   "model": "claude-sonnet-5-5",
+   "models": [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5"
+   ],
+   "rate_limits": null,
+   "raw": {
+    "cache_read": 4500,
+    "cache_write": 2100,
+    "input": 6,
+    "output": 90
+   },
+   "repo": "alpha",
+   "requests": 3,
+   "role": "coder",
+   "schema": 1,
+   "session": "claude-session",
+   "source": "transcript",
+   "thinking": 15,
+   "tokens": {
+    "cache_read": 4500,
+    "cache_write": 2100,
+    "input": 6,
+    "output": 90
+   },
+   "turn": "0"
+  },
+  {
+   "agent": "claude",
+   "alternate": {
+    "cumulative": false,
+    "note": "misma actividad: no se suma",
+    "source": "json",
+    "tokens": {
+     "cache_read": 3500,
+     "cache_write": 300,
+     "input": 1,
+     "output": 25
+    }
+   },
+   "attempt": 2,
+   "by_model": {
+    "claude-sonnet-5-5": {
+     "cache_read": 3500,
+     "cache_write": 300,
+     "input": 1,
+     "output": 25
+    }
+   },
+   "cache_write_ttl": {},
+   "context": {
+    "first": 3801,
+    "max": 3801
+   },
+   "cost_reported": 0.03,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000a1",
+   "interval": {
+    "end": "2026-12-01T11:05:00Z",
+    "start": "2026-12-01T11:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "2",
+   "model": "claude-sonnet-5-5",
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "rate_limits": null,
+   "raw": {
+    "cache_read": 3500,
+    "cache_write": 300,
+    "input": 1,
+    "output": 25
+   },
+   "repo": "alpha",
+   "requests": 1,
+   "role": "coder",
+   "schema": 1,
+   "session": "claude-session",
+   "source": "transcript",
+   "thinking": null,
+   "tokens": {
+    "cache_read": 3500,
+    "cache_write": 300,
+    "input": 1,
+    "output": 25
+   },
+   "turn": "2"
+  },
+  {
+   "agent": "claude",
+   "attempt": 3,
+   "by_model": {
+    "claude-sonnet-5-5": {
+     "cache_read": 3800,
+     "cache_write": 0,
+     "input": 1,
+     "output": 10
+    }
+   },
+   "cache_write_ttl": {},
+   "context": {
+    "first": 3801,
+    "max": 3801
+   },
+   "cost_reported": null,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000a1",
+   "interval": {
+    "end": "2026-12-01T12:05:00Z",
+    "start": "2026-12-01T12:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "4",
+   "model": "claude-sonnet-5-5",
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "rate_limits": null,
+   "raw": null,
+   "repo": "alpha",
+   "requests": 1,
+   "role": "coder",
+   "schema": 1,
+   "session": "claude-session",
+   "source": "transcript",
+   "thinking": null,
+   "tokens": {
+    "cache_read": 3800,
+    "cache_write": 0,
+    "input": 1,
+    "output": 10
+   },
+   "turn": "4"
+  }
+ ],
+ "claude_summary": {
+  "attempts": 3,
+  "coverage": {
+   "complete": 3
+  },
+  "gaps": {},
+  "schema": 1,
+  "source": {
+   "transcript": 3
+  },
+  "totals": {
+   "cache_read": 11800,
+   "cache_write": 2400,
+   "input": 8,
+   "output": 125,
+   "requests": 5,
+   "thinking": 15
+  },
+  "unmeasured": {
+   "cache_read": 0,
+   "cache_write": 0,
+   "input": 0,
+   "output": 0,
+   "requests": 0,
+   "thinking": 2
+  }
+ },
+ "codex": [
+  {
+   "agent": "codex",
+   "alternate": {
+    "cumulative": true,
+    "note": "misma actividad: no se suma",
+    "source": "json",
+    "tokens": {
+     "cache_read": 1000,
+     "cache_write": 0,
+     "input": 1500,
+     "output": 120
+    }
+   },
+   "attempt": 1,
+   "by_model": {},
+   "cache_write_ttl": {},
+   "context": {
+    "first": 1000,
+    "max": 1500
+   },
+   "cost_reported": null,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000c1",
+   "interval": {
+    "end": "2026-12-01T10:05:00Z",
+    "start": "2026-12-01T10:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "0",
+   "model": "gpt-6.1-sol",
+   "models": [
+    "gpt-6.1-sol"
+   ],
+   "rate_limits": {
+    "primary": {
+     "used_percent": 4.0,
+     "window_minutes": 300
+    }
+   },
+   "raw": {
+    "cache_read": 1000,
+    "cache_write": 0,
+    "input": 1500,
+    "output": 120
+   },
+   "repo": "alpha",
+   "requests": 2,
+   "role": "coder",
+   "schema": 1,
+   "session": "codex-session",
+   "source": "transcript",
+   "thinking": 60,
+   "tokens": {
+    "cache_read": 1000,
+    "cache_write": null,
+    "input": 1500,
+    "output": 120
+   },
+   "turn": "0"
+  },
+  {
+   "agent": "codex",
+   "alternate": {
+    "cumulative": true,
+    "note": "misma actividad: no se suma",
+    "source": "json",
+    "tokens": {
+     "cache_read": 4000,
+     "cache_write": 0,
+     "input": 2000,
+     "output": 260
+    }
+   },
+   "attempt": 2,
+   "by_model": {},
+   "cache_write_ttl": {},
+   "context": {
+    "first": 2000,
+    "max": 2000
+   },
+   "cost_reported": null,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000c1",
+   "interval": {
+    "end": "2026-12-01T11:05:00Z",
+    "start": "2026-12-01T11:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "2",
+   "model": "gpt-6.1-sol",
+   "models": [
+    "gpt-6.1-sol"
+   ],
+   "rate_limits": null,
+   "raw": {
+    "cache_read": 4000,
+    "cache_write": 0,
+    "input": 2000,
+    "output": 260
+   },
+   "repo": "alpha",
+   "requests": 2,
+   "role": "coder",
+   "schema": 1,
+   "session": "codex-session",
+   "source": "transcript",
+   "thinking": 40,
+   "tokens": {
+    "cache_read": 3000,
+    "cache_write": null,
+    "input": 500,
+    "output": 140
+   },
+   "turn": "2"
+  },
+  {
+   "agent": "codex",
+   "attempt": 3,
+   "by_model": {},
+   "cache_write_ttl": {},
+   "context": {
+    "first": 1000,
+    "max": 1000
+   },
+   "cost_reported": null,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000c1",
+   "interval": {
+    "end": "2026-12-01T12:05:00Z",
+    "start": "2026-12-01T12:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "4",
+   "model": "gpt-6.1-sol",
+   "models": [
+    "gpt-6.1-sol"
+   ],
+   "rate_limits": null,
+   "raw": null,
+   "repo": "alpha",
+   "requests": 1,
+   "role": "coder",
+   "schema": 1,
+   "session": "codex-session",
+   "source": "transcript",
+   "thinking": 0,
+   "tokens": {
+    "cache_read": 800,
+    "cache_write": null,
+    "input": 200,
+    "output": 40
+   },
+   "turn": "4"
+  },
+  {
+   "agent": "codex",
+   "alternate": {
+    "cumulative": true,
+    "note": "misma actividad: no se suma",
+    "source": "json",
+    "tokens": {
+     "cache_read": 6500,
+     "cache_write": 0,
+     "input": 2500,
+     "output": 400
+    }
+   },
+   "attempt": 4,
+   "by_model": {},
+   "cache_write_ttl": {},
+   "context": {
+    "first": 2000,
+    "max": 2000
+   },
+   "cost_reported": null,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000c1",
+   "interval": {
+    "end": "2026-12-01T12:15:00Z",
+    "start": "2026-12-01T12:10:00Z"
+   },
+   "item": "X",
+   "launched_turn": "4",
+   "model": "gpt-6.1-sol",
+   "models": [
+    "gpt-6.1-sol"
+   ],
+   "rate_limits": null,
+   "raw": {
+    "cache_read": 6500,
+    "cache_write": 0,
+    "input": 2500,
+    "output": 400
+   },
+   "repo": "alpha",
+   "requests": 1,
+   "role": "coder",
+   "schema": 1,
+   "session": "codex-session",
+   "source": "transcript",
+   "thinking": 50,
+   "tokens": {
+    "cache_read": 1700,
+    "cache_write": null,
+    "input": 300,
+    "output": 100
+   },
+   "turn": "4"
+  }
+ ],
+ "codex_summary": {
+  "attempts": 4,
+  "coverage": {
+   "complete": 4
+  },
+  "gaps": {},
+  "schema": 1,
+  "source": {
+   "transcript": 4
+  },
+  "totals": {
+   "cache_read": 6500,
+   "cache_write": null,
+   "input": 2500,
+   "output": 400,
+   "requests": 6,
+   "thinking": 150
+  },
+  "unmeasured": {
+   "cache_read": 0,
+   "cache_write": 4,
+   "input": 0,
+   "output": 0,
+   "requests": 0,
+   "thinking": 0
+  }
+ },
+ "pi": [
+  {
+   "agent": "gentle",
+   "attempt": 1,
+   "by_model": {
+    "deepseek/deepseek-v4-pro": {
+     "cache_read": 2100,
+     "cache_write": 0,
+     "input": 150,
+     "output": 70
+    }
+   },
+   "cache_write_ttl": {},
+   "context": {
+    "first": 1000,
+    "max": 1250
+   },
+   "cost_reported": 0.003,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000b1",
+   "interval": {
+    "end": "2026-12-01T10:05:00Z",
+    "start": "2026-12-01T10:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "1",
+   "model": "deepseek/deepseek-v4-pro",
+   "models": [
+    "deepseek/deepseek-v4-pro"
+   ],
+   "rate_limits": null,
+   "raw": null,
+   "repo": "alpha",
+   "requests": 2,
+   "role": "reviewer",
+   "schema": 1,
+   "session": "pi-session",
+   "source": "transcript",
+   "thinking": null,
+   "tokens": {
+    "cache_read": 2100,
+    "cache_write": 0,
+    "input": 150,
+    "output": 70
+   },
+   "turn": "1"
+  },
+  {
+   "agent": "gentle",
+   "attempt": 2,
+   "by_model": {
+    "deepseek/deepseek-v4-pro": {
+     "cache_read": 1500,
+     "cache_write": 0,
+     "input": 20,
+     "output": 10
+    }
+   },
+   "cache_write_ttl": {},
+   "context": {
+    "first": 1520,
+    "max": 1520
+   },
+   "cost_reported": 0.0005,
+   "coverage": "complete",
+   "gaps": [],
+   "harness_session": "00000000-0000-4000-8000-0000000000b1",
+   "interval": {
+    "end": "2026-12-01T11:05:00Z",
+    "start": "2026-12-01T11:00:00Z"
+   },
+   "item": "X",
+   "launched_turn": "3",
+   "model": "deepseek/deepseek-v4-pro",
+   "models": [
+    "deepseek/deepseek-v4-pro"
+   ],
+   "rate_limits": null,
+   "raw": null,
+   "repo": "alpha",
+   "requests": 1,
+   "role": "reviewer",
+   "schema": 1,
+   "session": "pi-session",
+   "source": "transcript",
+   "thinking": null,
+   "tokens": {
+    "cache_read": 1500,
+    "cache_write": 0,
+    "input": 20,
+    "output": 10
+   },
+   "turn": "3"
+  }
+ ],
+ "pi_summary": {
+  "attempts": 2,
+  "coverage": {
+   "complete": 2
+  },
+  "gaps": {},
+  "schema": 1,
+  "source": {
+   "transcript": 2
+  },
+  "totals": {
+   "cache_read": 3600,
+   "cache_write": 0,
+   "input": 170,
+   "output": 80,
+   "requests": 3,
+   "thinking": null
+  },
+  "unmeasured": {
+   "cache_read": 0,
+   "cache_write": 0,
+   "input": 0,
+   "output": 0,
+   "requests": 0,
+   "thinking": 2
+  }
+ }
+}

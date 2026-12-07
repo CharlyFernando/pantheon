@@ -26,6 +26,7 @@ from . import (
     plans,
     sessions,
     store,
+    usage,
     worktrees,
 )
 
@@ -637,6 +638,16 @@ def cmd_authorship(args):
     return 0
 
 
+def checkpoint_usage(record, slug, item):
+    """Close the usage of an interactive session up to now; a launched session is captured when it ends."""
+    if record.get("mode") != "interactive":
+        return record
+    try:
+        return usage.checkpoint(sessions.load(record["id"]) or record, slug, item)
+    except (OSError, ValueError, KeyError):
+        return record
+
+
 def cmd_post(args):
     slug, item = resolve(args.item, args.repo)
     text = text_of(args)
@@ -697,7 +708,7 @@ def cmd_post(args):
             before.get("reason") or "me lo pasaron", f"devolver el turno a {header['next']}",
         )
     if record:
-        sessions.touch(record, repo=slug, item=item)
+        sessions.touch(checkpoint_usage(record, slug, item), repo=slug, item=item)
     print(f"turn {header['turn']}: next {header['next']}" + (f" ({header['reason']})" if header["reason"] else ""))
     return 0
 
@@ -874,7 +885,7 @@ def cmd_join(args):
         item = None
     record = live_session(args.agent, args.role, slug, item, args.model) if item else None
     if record:
-        record = sessions.touch(record)
+        record = sessions.touch(record, **({"harness_session": args.harness_session} if args.harness_session and not record.get("harness_session") else {}))
     else:
         try:
             record = sessions.create(
@@ -911,7 +922,7 @@ def cmd_claim(args):
     if not record:
         raise Failure("the human does not claim items")
     take(slug, item, role, record)
-    sessions.touch(record, repo=slug, item=item)
+    sessions.touch(checkpoint_usage(record, slug, item), repo=slug, item=item)
     print(f"{record['id']} holds {slug}/{item}")
     return 0
 
@@ -955,6 +966,8 @@ def cmd_leave(args):
     if record.get("mode") == "headless" and record.get("pid") and sessions.running(record):
         if not sessions.stop_group(record["pid"]):
             raise Failure(f"could not stop the processes of {record['id']}; it keeps its items")
+    if record.get("state") == "active":
+        record = checkpoint_usage(record, record.get("repo", ""), record.get("item", ""))
     sessions.save({**record, "state": "left", "heartbeat": sessions.stamp()})
     permissions.remove_settings(record["id"])
     released = release_all(record["id"])

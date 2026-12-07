@@ -29,7 +29,7 @@ import os
 import subprocess
 import uuid
 
-from . import agents, board, permissions, sessions, store
+from . import agents, board, permissions, sessions, store, usage
 
 MANUAL = "manual"
 
@@ -264,7 +264,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
         attempt = len(record.get("usage", [])) + 1
         turn = header.get("turn", "0")
         number = len(sessions.turn_history(slug, item, turn)) + 1
-        entry = {"number": number, "turn": turn, "launched": sessions.stamp(), "resumed": resumes, "retry": retry, "ended": "", "outcome": ""}
+        entry = {"number": number, "turn": turn, "launched": sessions.stamp(), "launched_at": usage.precise_now(), "resumed": resumes, "retry": retry, "ended": "", "outcome": ""}
         offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(f"\n===== {sessions.stamp()} {board.signature(role, agent, record['id'])} on {slug}/{item}\n")
