@@ -210,11 +210,14 @@ def holder_alive(header, now=None):
     return holder if alive(record, now) else ""
 
 
-def hold(slug, item, role, record, expect_turn=None):
+def hold(slug, item, role, record, expect_turn=None, save_record=None):
     """Make `record` the holder of the item; PermissionError when it may not.
 
     `expect_turn` (a UI's `--expect-turn`) is checked under this lock, before
     the item is taken, so a dispatch never launches over a turn that changed.
+    `save_record` (a not-yet-persisted session, from dispatch) is written under
+    the same lock, after the claim is accepted and before the holder is
+    published, so no watcher can see a holder whose session does not exist.
     """
     from . import board
 
@@ -228,6 +231,8 @@ def hold(slug, item, role, record, expect_turn=None):
             header, role, record["id"], holder_alive(header), record.get("model"), history,
             store.load_config().get("models", {}).get("aliases", {}),
         )
+        if save_record is not None:
+            save(save_record)
         header["holder"] = record["id"]
         store.write(slug, item, header, history)
 

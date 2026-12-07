@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from env import Env
 
-from pantheon import agents, cli, sessions, store
+from pantheon import agents, cli, dispatch, elios, sessions, store
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_agent.py")
 
@@ -568,6 +568,35 @@ class TurnGuardRace(DispatchEnv):
                 args.run(args)
         self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
         self.assertEqual(sessions.every(), before)
+
+    def test_elios_between_hold_and_save_preserves_holder_at_start(self):
+        self.approve()
+        watcher = elios.Elios()
+        original = sessions.hold
+        observed = {}
+
+        def tick_after_hold(slug, item, role, record, **kwargs):
+            original(slug, item, role, record, **kwargs)
+            header, _ = store.read(slug, item)
+            observed["taken"] = header["holder"]
+            observed["session_exists"] = sessions.load(record["id"]) is not None
+            watcher.watch_holder(slug, item, header)
+            observed["after_watch"] = store.read(slug, item)[0].get("holder", "")
+
+        def observe_start(slug, item, role, agent, model, spec, header, record, *args):
+            observed["start_holder"] = store.read(slug, item)[0].get("holder", "")
+            observed["start_session"] = record["id"]
+            return "launch boundary reached"
+
+        args = cli.parser().parse_args(["dispatch", "alpha/A-1", "--expect-turn", "0"])
+        with patch.object(sessions, "hold", side_effect=tick_after_hold), \
+                patch.object(dispatch, "start", side_effect=observe_start), \
+                patch.object(watcher, "alert") as alert:
+            args.run(args)
+        self.assertTrue(observed["session_exists"])
+        self.assertEqual(observed["after_watch"], observed["taken"])
+        self.assertEqual(observed["start_holder"], observed["start_session"])
+        self.assertEqual(alert.call_count, 0)
 
 
 if __name__ == "__main__":
