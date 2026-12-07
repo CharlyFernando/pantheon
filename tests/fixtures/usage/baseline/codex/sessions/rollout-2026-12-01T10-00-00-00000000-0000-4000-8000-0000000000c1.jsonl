@@ -1,0 +1,12 @@
+{"timestamp":"2026-12-01T10:00:01.000Z","type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+{"timestamp":"2026-12-01T10:00:30.000Z","type":"event_msg","payload":{"type":"token_count","info":null}}
+{"timestamp":"2026-12-01T10:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":20},"last_token_usage":{"input_tokens":1000}},"rate_limits":{"primary":{"used_percent":3.0,"window_minutes":300}}}}
+{"timestamp":"2026-12-01T10:03:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2500,"cached_input_tokens":1000,"output_tokens":120,"reasoning_output_tokens":60},"last_token_usage":{"input_tokens":1500}},"rate_limits":{"primary":{"used_percent":4.0,"window_minutes":300}}}}
+{"timestamp":"2026-12-01T10:03:00.500Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2500,"cached_input_tokens":1000,"output_tokens":120,"reasoning_output_tokens":60},"last_token_usage":{"input_tokens":1500}},"rate_limits":{"primary":{"used_percent":4.0,"window_minutes":300}}}}
+{"timestamp":"2026-12-01T11:00:01.000Z","type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+{"timestamp":"2026-12-01T11:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":4500,"cached_input_tokens":2500,"output_tokens":200,"reasoning_output_tokens":80},"last_token_usage":{"input_tokens":2000}}}}
+{"timestamp":"2026-12-01T11:03:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":6000,"cached_input_tokens":4000,"output_tokens":260,"reasoning_output_tokens":100},"last_token_usage":{"input_tokens":1500}}}}
+{"timestamp":"2026-12-01T12:00:01.000Z","type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+{"timestamp":"2026-12-01T12:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":7000,"cached_input_tokens":4800,"output_tokens":300,"reasoning_output_tokens":100},"last_token_usage":{"input_tokens":1000}}}}
+{"timestamp":"2026-12-01T12:10:01.000Z","type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+{"timestamp":"2026-12-01T12:11:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9000,"cached_input_tokens":6500,"output_tokens":400,"reasoning_output_tokens":150},"last_token_usage":{"input_tokens":2000}}}}

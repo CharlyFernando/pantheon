@@ -1,0 +1,11 @@
+
+===== 2026-12-01T10:00:00Z coder@claude [s-aaaaaa] on alpha/X
+$ claude -p --session-id 00000000-0000-4000-8000-0000000000a1 --output-format json <prompt>
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.05,"usage":{"input_tokens":6,"output_tokens":90,"output_tokens_details":{"thinking_tokens":15},"cache_read_input_tokens":4500,"cache_creation_input_tokens":2100},"modelUsage":{"claude-sonnet-5-5":{},"claude-haiku-5-5":{}}}
+
+===== 2026-12-01T11:00:00Z coder@claude [s-aaaaaa] on alpha/X
+$ claude -p --resume 00000000-0000-4000-8000-0000000000a1 --output-format json <prompt>
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.08,"usage":{"input_tokens":1,"output_tokens":25,"cache_read_input_tokens":3500,"cache_creation_input_tokens":300},"modelUsage":{"claude-sonnet-5-5":{}}}
+
+===== 2026-12-01T12:00:00Z coder@claude [s-aaaaaa] on alpha/X
+$ claude -p --resume 00000000-0000-4000-8000-0000000000a1 --output-format json <prompt>

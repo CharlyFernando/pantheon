@@ -1,0 +1,8 @@
+
+===== 2026-12-01T10:00:00Z reviewer@gentle [s-bbbbbb] on alpha/X
+$ gentle-shell -- -p --session-id 00000000-0000-4000-8000-0000000000b1 <prompt>
+plain text output, no JSON usage
+
+===== 2026-12-01T11:00:00Z reviewer@gentle [s-bbbbbb] on alpha/X
+$ gentle-shell -- -p --session-id 00000000-0000-4000-8000-0000000000b1 <prompt>
+plain text output, no JSON usage
