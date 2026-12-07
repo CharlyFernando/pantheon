@@ -14,6 +14,10 @@ are argv lists whose items may hold these placeholders:
                the Codex sandbox of the role, the board directory it may
                write to, and the `-c` override that grants it
 
+`[repos.<repo>.agents.<name>]` overrides the same keys for one repo, and
+`effort` and `profile` (strings) are kept for the approved specification
+(frozen.py), which is what a launch actually runs.
+
 `resume` is derived from `launch` when omitted; `[]` says the agent cannot
 resume. `codex_home` sets CODEX_HOME for that agent.
 
@@ -74,13 +78,41 @@ BUILTIN = {
 PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable")
 
 
-def definitions():
-    """Every agent: built-in defaults updated by the config."""
-    configured = store.load_config().get("agents", {})
+def validate_config(repo=None):
+    """ValueError when `[agents]` or `[repos.<repo>.agents]` cannot be read as agent definitions."""
+    config = store.load_config()
+    tables = [("agents", config.get("agents", {}))]
+    if repo:
+        local = config.get("repos", {})
+        if not isinstance(local, dict) or not isinstance(local.get(repo, {}), dict):
+            raise ValueError(f"[repos.{repo}] is a table")
+        tables.append((f"repos.{repo}.agents", local.get(repo, {}).get("agents", {})))
+    for name, table in tables:
+        if not isinstance(table, dict) or not all(isinstance(entry, dict) for entry in table.values()):
+            raise ValueError(f"[{name}] is a table of agents, each a table")
+        for agent, entry in table.items():
+            for key in ("launch", "resume"):
+                value = entry.get(key)
+                if value is not None and not (isinstance(value, list) and all(isinstance(part, str) for part in value)):
+                    raise ValueError(f"[{name}.{agent}] {key} is a list of strings")
+            for key in ("effort", "profile", "model", "codex_home"):
+                if key in entry and not isinstance(entry[key], str):
+                    raise ValueError(f"[{name}.{agent}] {key} is a string")
+
+
+def definitions(repo=None):
+    """Every agent: built-in defaults updated by `[agents.<name>]`, then by `[repos.<repo>.agents.<name>]`."""
+    config = store.load_config()
+    configured = config.get("agents", {})
+    local = config.get("repos", {}).get(repo, {}).get("agents", {}) if repo else {}
     merged = {}
-    for name in dict.fromkeys(list(BUILTIN) + list(configured)):
+    for name in dict.fromkeys(list(BUILTIN) + list(configured) + list(local)):
         spec = {**{"enabled": True, "headless": True, "model": "", "launch": [], "resume": None}, **BUILTIN.get(name, {})}
         spec.update(configured.get(name, {}))
+        override = local.get(name, {})
+        spec.update(override)
+        if "launch" in override and "resume" not in override:
+            spec["resume"] = None
         for mode in ("launch", "resume"):
             template = spec.get(mode)
             if isinstance(template, list) and all(isinstance(part, str) for part in template) and any(os.path.basename(part) == "claude" for part in template):
@@ -140,8 +172,8 @@ def codex_resume_options(options):
     return converted
 
 
-def definition(name):
-    agents = definitions()
+def definition(name, repo=None):
+    agents = definitions(repo)
     if name not in agents:
         raise ValueError(f"unknown agent {name!r}; agents are {', '.join(agents)}")
     return agents[name]

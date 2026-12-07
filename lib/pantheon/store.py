@@ -29,6 +29,7 @@ HEADER_KEYS = (
     "cast",
     "approved",
     "approval",
+    "spec",
     "turn",
     "next",
     "holder",

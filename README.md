@@ -279,10 +279,31 @@ sea cual sea el agente que juegue el rol: todos pueden correr los comandos de
 Pantheon de su rol, git de lectura y leer; el coder además edita, `git add` y
 `git commit`; nadie hace push, usa `gh` o `glab` ni lee `.env`. Para Claude se
 escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
-cerrar la sesión. Para Codex el coder corre en `danger-full-access` (con
-`workspace-write` no podría escribir `.git`) y los demás roles en
-`workspace-write` con el home de Pantheon (boards y sesiones). Los permisos protegen
-contra errores, no contra un agente malicioso: todos usan el mismo usuario.
+cerrar la sesión. Para Codex todos los roles corren en `workspace-write`, con
+el worktree y el home de Pantheon (boards y sesiones) como únicas raíces
+escribibles; `danger-full-access` (o `--yolo`, `--dangerously-bypass…`) se
+rechaza por defecto y como override de una plantilla. Con ese sandbox Codex
+puede dejar `.git` de solo lectura: `python3 -I tests/sandbox_commit_demo.py`
+prueba en un repositorio desechable si el coder completa `git add <ruta>` y
+`git commit`; si no, una persona decide, y nada abre el sandbox por su cuenta.
+Los permisos protegen contra errores, no contra un agente malicioso: todos usan
+el mismo usuario.
+
+### Configuración congelada por aprobación
+
+`approve` resuelve, para cada rol del reparto, la definición del agente
+(`[agents.<n>]` y encima `[repos.<repo>.agents.<n>]`), modelo, plantillas
+`launch`/`resume`, `effort`/`profile` si se configuran, sandbox, raíces
+escribibles, reglas de `[permissions.<repo>]` y `CODEX_HOME`, y la guarda en
+`<boards>/<repo>/<ítem>.spec.<hash16>.json`; la cabecera lleva `spec: 1:<sha256>`
+y la nota de aprobación `Spec: …` (con qué cambió si reemplaza a otra).
+`dispatch`, Elios, el lanzamiento y la reanudación usan solo esa copia: cambiar
+la config después no la toca. Una nueva aprobación vuelve a resolver; un ítem
+aprobado antes de este cambio (sin `spec`) se rechaza hasta aprobarlo de nuevo.
+Config o snapshot inválidos (hash distinto, archivo ausente, sandbox o raíces
+fuera de la política, reparto que no coincide) fallan antes de lanzar. No se
+copian secretos: una plantilla con claves o tokens se rechaza y del entorno solo
+se guarda `CODEX_HOME`.
 
 Cada agente corre en su propio grupo de procesos con stdin cerrado. Al salir
 el proceso la sesión queda `finished` (posteó) o `died`. Un reintento del

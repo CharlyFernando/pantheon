@@ -1,8 +1,11 @@
 """Launching the agent whose turn it is, once the human approved the item.
 
 `approve` records the cast and the human's approval in the item header
-(`cast`, `approved`). `dispatch` then starts the agent the cast names for the
-role in `next`, in the item's worktree, without an interface:
+(`cast`, `approved`) and freezes the resolved configuration (frozen.py,
+header `spec`). `dispatch` then starts the agent the cast names for the
+role in `next`, in the item's worktree, without an interface, from that
+frozen configuration and never from the live config; an item without a valid
+snapshot is refused until it is approved again:
 
 - it refuses an item that is not approved, whose turn is the human's or that
   a live session holds, and never launches over a process of the item that
@@ -29,7 +32,7 @@ import os
 import subprocess
 import uuid
 
-from . import agents, board, permissions, sessions, store, usage
+from . import agents, board, frozen, permissions, sessions, store, usage
 
 MANUAL = "manual"
 
@@ -154,11 +157,14 @@ def plan(slug, item):
         raise Busy(f"session {live['id']} is still running for {live['role']} on {slug}/{item}")
     agent, model = cast[role]
     try:
-        spec = agents.definition(agent)
+        spec = frozen.role_of(frozen.load(slug, item, header), role, agent, model)
     except ValueError as e:
         raise Refused(str(e)) from e
-    if not spec.get("enabled", True):
-        raise Refused(f"agent {agent} is disabled in the config")
+    try:
+        if not agents.definition(agent, slug).get("enabled", True):
+            raise Refused(f"agent {agent} is disabled in the config")
+    except ValueError as e:
+        raise Refused(str(e)) from e
     try:
         entry = agents.unavailable().get(agent)
     except agents.StateError as e:
@@ -176,8 +182,8 @@ def checked_template(spec, agent, resumes, role, slug):
     if not template:
         raise Refused(f"agent {agent} has no launch command in the config")
     try:
-        agents.check_template(template, f"[agents.{agent}] {kind}")
-        permissions.profile(role, slug)
+        agents.check_template(template, f"approved {agent} {kind}")
+        frozen.check_template_safe(template, f"approved {agent} {kind}")
     except ValueError as e:
         raise Refused(str(e)) from e
     return template
@@ -185,8 +191,7 @@ def checked_template(spec, agent, resumes, role, slug):
 
 def environment(spec, session_id):
     env = {**os.environ, "PANTHEON_SESSION": session_id}
-    if spec.get("codex_home"):
-        env["CODEX_HOME"] = os.path.abspath(os.path.expanduser(str(spec["codex_home"])))
+    env.update(spec.get("env") or {})
     return env
 
 
@@ -223,9 +228,9 @@ def run(slug, item, dry_run=False, expect_turn=None):
     if dry_run:
         text = prompt(slug, item, role, previous["id"] if resumes else "<new>", header, resumes, retry)
         values = {
-            "sandbox": permissions.sandbox(role),
-            "board": permissions.board_dir(role),
-            "writable": permissions.writable_roots(role),
+            "sandbox": spec["sandbox"],
+            "board": spec["writable_roots"][0],
+            "writable": permissions.writable_roots(role, spec["writable_roots"]),
             "settings": "<settings>",
         }
         return f"would run in {worktree}: {agents.describe(agents.argv(template, text, harness, model, **values))}"
@@ -257,7 +262,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
     """Start the process of an already held turn."""
     try:
         os.makedirs(os.path.join(store.home(), "notes"), exist_ok=True)
-        values = permissions.launch_values(role, record["id"], slug, template)
+        values = permissions.launch_values(role, record["id"], slug, template, spec)
         text = prompt(slug, item, role, record["id"], header, resumes, retry)
         command = agents.argv(template, text, harness, model, **values)
         log_path = os.path.join(logs_dir(), f"{record['id']}.log")

@@ -21,6 +21,7 @@ from . import (
     dashboard,
     dispatch,
     elios,
+    frozen,
     orchestrator,
     permissions,
     plans,
@@ -374,6 +375,14 @@ def new_worktree(slug, item, branch, base, common, merges=()):
     return path, branch
 
 
+def frozen_spec(slug, item, header):
+    """(reference, spec) of the snapshot an item was approved with, or ("", None) when it has none or it cannot be read."""
+    try:
+        return header.get("spec", ""), frozen.load(slug, item, header)
+    except frozen.Invalid:
+        return header.get("spec", ""), None
+
+
 def human_only(command):
     if os.environ.get("PANTHEON_SESSION"):
         raise Failure(f"{command} is the human's; an agent session cannot run it")
@@ -409,16 +418,19 @@ def cmd_approve(args):
                     )
             else:
                 cast = agents.complete_cast(board.flow_of(header), given)
-        except (PermissionError, ValueError) as e:
+            previous = frozen_spec(slug, item, header)
+            ref, spec = frozen.freeze(slug, item, cast)
+        except (PermissionError, ValueError, OSError) as e:
             raise Failure(e) from e
         header["cast"] = agents.format_cast(cast)
+        header["spec"] = ref
         header["approved"] = board.now_stamp()
         header["approval"] = secrets.token_hex(4)
         header, history = board.apply_note(
             header,
             history,
             role,
-            f"Approved for dispatch. Cast: {header['cast']}",
+            f"Approved for dispatch. Cast: {header['cast']}. {frozen.note(ref, previous[0], previous[1], spec)}",
             agent=record["agent"] if record else None,
             session_id=record["id"] if record else None,
         )
@@ -1191,8 +1203,9 @@ def cmd_escalate(args):
         header["level"] = above
         cast = orchestrator.item_cast(plan_header, header, history)
         header["cast"] = agents.format_cast(cast)
+        header["spec"] = frozen.freeze(header["repo"], header["item"], cast)[0]
         orchestrator.reopen(header, board.flow_of(header)[0])
-        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']}"), None
+        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']} (spec {header['spec']})"), None
 
     return mandate_action(args, escalate)
 
