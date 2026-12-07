@@ -204,12 +204,20 @@ def holder_alive(header, now=None):
     return holder if alive(record, now) else ""
 
 
-def hold(slug, item, role, record):
-    """Make `record` the holder of the item; PermissionError when it may not."""
+def hold(slug, item, role, record, expect_turn=None):
+    """Make `record` the holder of the item; PermissionError when it may not.
+
+    `expect_turn` (a UI's `--expect-turn`) is checked under this lock, before
+    the item is taken, so a dispatch never launches over a turn that changed.
+    """
     from . import board
 
     with store.locked(slug):
         header, history = store.read(slug, item)
+        if expect_turn is not None and header.get("turn", "0") != str(expect_turn):
+            raise PermissionError(
+                f"{slug}/{item} moved to turn {header.get('turn', '0')} since it showed turn {expect_turn}; refresh and try again"
+            )
         board.check_claim(
             header, role, record["id"], holder_alive(header), record.get("model"), history,
             store.load_config().get("models", {}).get("aliases", {}),

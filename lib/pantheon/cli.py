@@ -430,7 +430,7 @@ def cmd_approve(args):
         )
     print(f"approved {slug}/{item}: {header['cast']}")
     if args.dispatch:
-        return dispatch_one(slug, item, False)
+        return dispatch_one(slug, item, False, expect_turn=getattr(args, "expect_turn", None))
     return 0
 
 
@@ -496,9 +496,9 @@ def cmd_revoke(args):
     return 0
 
 
-def dispatch_one(slug, item, dry_run):
+def dispatch_one(slug, item, dry_run, expect_turn=None):
     try:
-        message = dispatch.run(slug, item, dry_run=dry_run)
+        message = dispatch.run(slug, item, dry_run=dry_run, expect_turn=expect_turn)
     except dispatch.Refused as e:
         raise Failure(e) from e
     print(message)
@@ -510,7 +510,7 @@ def cmd_dispatch(args):
     with store.locked(slug):
         header, _ = read_existing(slug, item)
         guard_turn(header, args)
-    return dispatch_one(slug, item, args.dry_run)
+    return dispatch_one(slug, item, args.dry_run, expect_turn=getattr(args, "expect_turn", None))
 
 
 def cmd_elios(args):

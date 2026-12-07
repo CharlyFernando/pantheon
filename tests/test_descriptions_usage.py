@@ -59,10 +59,19 @@ class Descriptions(Env):
         for mode in ("launch", "resume"):
             template = agents.definition("claude")[mode]
             self.assertEqual(template[template.index("--output-format") + 1], "stream-json")
+            self.assertIn("--verbose", template)
         for role in ("coder", "reviewer", "qa", "planner"):
             path = permissions.write_settings("s-note", role, "alpha")
             settings = json.loads(Path(path).read_text())
             self.assertIn(f"Edit(/{self.home}/notes/s-note.md)", settings["permissions"]["allow"])
+
+    def test_builtin_claude_launch_streams_json_with_verbose(self):
+        for mode in ("launch", "resume"):
+            template = agents.definition("claude")[mode]
+            self.assertIn("-p", template)
+            self.assertIn("--output-format", template)
+            self.assertIn("stream-json", template)
+            self.assertIn("--verbose", template)
 
     def test_absolute_file_rules_use_double_slash(self):
         for role in permissions.PANTHEON_COMMANDS:

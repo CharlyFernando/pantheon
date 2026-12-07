@@ -190,10 +190,12 @@ def environment(spec, session_id):
     return env
 
 
-def run(slug, item, dry_run=False):
+def run(slug, item, dry_run=False, expect_turn=None):
     """Launch the agent of the current turn; return a line describing what happened.
 
     Returns MANUAL as the first word when a human must join the agent.
+    `expect_turn` (a UI's `--expect-turn`) is re-checked under the repo lock
+    when the item is taken, closing the gap between the CLI guard and the launch.
     """
     role, agent, model, spec, header = plan(slug, item)
     if not spec.get("headless", True):
@@ -232,7 +234,7 @@ def run(slug, item, dry_run=False):
             agent, role, repo=slug, item=item, model=model, mode="headless", harness_session=harness, cwd=worktree
         )
     try:
-        sessions.hold(slug, item, role, record)
+        sessions.hold(slug, item, role, record, expect_turn=expect_turn)
     except PermissionError as e:
         sessions.close(record, "left")
         raise Refused(str(e)) from e

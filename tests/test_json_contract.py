@@ -158,3 +158,14 @@ class ExpectTurn(Env):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.session_count(), before)
         self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+
+    def test_hold_rechecks_the_turn_under_the_lock(self):
+        header, _ = store.read("alpha", "A-1")
+        header.update(next="coder", turn="3")
+        store.write("alpha", "A-1", header, "")
+        record = sessions.create("claude", "coder", repo="alpha", item="A-1", model="m")
+        with self.assertRaises(PermissionError):
+            sessions.hold("alpha", "A-1", "coder", record, expect_turn=0)
+        self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+        sessions.hold("alpha", "A-1", "coder", record, expect_turn=3)
+        self.assertEqual(store.read("alpha", "A-1")[0]["holder"], record["id"])
