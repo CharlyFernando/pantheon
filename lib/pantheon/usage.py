@@ -515,10 +515,16 @@ def write_line(record, entry, number, launched_turn):
 
 
 def launch_interval(record):
-    """(start, end) stamps of the open attempt of a headless record, from its history."""
+    """(start, end) of the open attempt of a headless record, from its history.
+
+    The start is the precise launch time (`launched_at`) so that consecutive
+    attempts of one conversation, closed and relaunched within the same
+    second, do not share events; the end is the capture instant, which
+    always precedes the next launch.
+    """
     history = record.get("history") or []
-    entry = next((e for e in reversed(history) if e.get("launched") == record.get("launched")), history[-1] if history else {})
-    start = entry.get("launched") or record.get("launched")
+    entry = history[-1] if history else {}
+    start = entry.get("launched_at") or entry.get("launched") or record.get("launched")
     return start, entry.get("ended") or precise_now()
 
 

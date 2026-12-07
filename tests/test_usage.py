@@ -251,7 +251,7 @@ class Usage(Env):
         (directory / "probe-session.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
         Path(self.config).write_text(Path(self.config).read_text().replace(f"{BASE}/claude/projects/*/{{session}}.jsonl", f"{directory}/{{session}}.jsonl"))
         log = Path(self.tmp.name) / "probe.log"
-        log.write_text("\n===== 2026-12-01T10:00:00Z c@claude [s-x] on alpha/X\n$ claude -p\n")
+        log.write_text("".join(f"\n===== 2026-12-01T10:00:0{n}Z c@claude [s-x] on alpha/X\n$ claude -p\n" for n in range(2)))
         return log
 
     def message(self, stamp, name, **usage_fields):
@@ -265,6 +265,22 @@ class Usage(Env):
         log = self.claude_session([self.message("2026-12-01T10:00:02.100Z", "m", input_tokens=1, output_tokens=20, cache_read_input_tokens=0, cache_creation_input_tokens=0), later])
         _, entries = self.replay("claude", harness="probe-session", log=log, windows=[("10:00:00", "10:00:02")])
         self.assertEqual(entries[0]["tokens"]["output"], 20)
+
+    def test_resumed_attempts_closed_and_relaunched_in_one_second_do_not_share_spend(self):
+        log = self.claude_session([
+            self.message("2026-12-01T10:00:02.100Z", "a", input_tokens=1, output_tokens=20, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+            self.message("2026-12-01T10:00:02.900Z", "b", input_tokens=1, output_tokens=7, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+        ])
+        windows = [("10:00:00.000", "10:00:02.800"), ("10:00:02.850", "10:00:03.500")]
+        _, entries = self.replay("claude", harness="probe-session", log=log, windows=windows)
+        self.assertEqual([entry["tokens"]["output"] for entry in entries], [20, 7])
+        self.assertEqual(usage.summarize(entries)["totals"]["output"], 27)
+
+    def test_launch_start_and_capture_end_are_precise(self):
+        record = {"launched": "2026-12-01T10:00:02Z", "history": [{"launched": "2026-12-01T10:00:02Z", "launched_at": "2026-12-01T10:00:02.850000+00:00", "ended": ""}]}
+        start, end = usage.launch_interval(record)
+        self.assertEqual(start, "2026-12-01T10:00:02.850000+00:00")
+        self.assertIn(".", end)
 
     def test_a_counter_missing_in_one_event_is_not_a_complete_sum(self):
         log = self.claude_session([

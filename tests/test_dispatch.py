@@ -250,6 +250,8 @@ class RolePermissions(DispatchEnv):
         for record in records:
             self.assertEqual(record["attempt"], 1)
             self.assertEqual(len(record["usage"]), 1)
+            self.assertIn(".", record["history"][0]["launched_at"])
+            self.assertEqual(record["usage"][0]["interval"]["start"], record["history"][0]["launched_at"])
             self.assertEqual(record["usage"][0]["tokens"]["input"], expected["input_tokens"] - expected["cached_input_tokens"])
             self.assertEqual(record["usage"][0]["tokens"]["cache_read"], expected["cached_input_tokens"])
         header, history = store.read("alpha", "A-1")
