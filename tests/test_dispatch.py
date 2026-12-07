@@ -3,7 +3,9 @@
 Run: python3 -I ~/.agents/skills/pantheon/tests/run.py
 """
 
+import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,7 +34,7 @@ class CastRules(unittest.TestCase):
         self.assertEqual(agents.argv(template, "do {it}", "u1", ""), ["x", "--session-id", "u1", "do {it}"])
 
 
-class Dispatch(Env):
+class DispatchEnv(Env):
     def setUp(self):
         super().setUp()
         self.record = os.path.join(self.tmp.name, "record.txt")
@@ -45,12 +47,23 @@ class Dispatch(Env):
 path = "{self.tmp.name}/wt/{{repo}}/{{item}}"
 
 [agents.fake]
-launch = {fake}, "launch", "{{session}}", "--model", "{{model}}", "{{prompt}}"]
-resume = {fake}, "resume", "{{session}}", "--model", "{{model}}", "{{prompt}}"]
+launch = {fake}, "launch", "{{session}}", "--settings", "{{settings}}", "--model", "{{model}}", "{{prompt}}"]
+resume = {fake}, "resume", "{{session}}", "--settings", "{{settings}}", "--model", "{{model}}", "{{prompt}}"]
 
 [agents.fake2]
+launch = {fake}, "launch", "{{session}}", "--settings", "{{settings}}", "--model", "{{model}}", "{{prompt}}"]
+resume = {fake}, "resume", "{{session}}", "--settings", "{{settings}}", "--model", "{{model}}", "{{prompt}}"]
+
+[agents.fcodex]
+launch = {fake}, "launch", "{{session}}", "--sandbox", "{{sandbox}}", "--add-dir", "{{board}}", "--model", "{{model}}", "{{prompt}}"]
+codex_home = "{self.tmp.name}/codex-home"
+
+[agents.badtpl]
+launch = {fake}, "launch", "{{session}}", "--model", "{{nope}}", "{{prompt}}"]
+
+[agents.noresume]
 launch = {fake}, "launch", "{{session}}", "--model", "{{model}}", "{{prompt}}"]
-resume = {fake}, "resume", "{{session}}", "--model", "{{model}}", "{{prompt}}"]
+resume = []
 
 [agents.oneshot]
 launch = {fake}, "launch", "{{session}}", "--model", "{{model}}", "{{prompt}}"]
@@ -83,6 +96,8 @@ launch = ["true"]
         with open(self.record, encoding="utf-8") as source:
             return [line.split() for line in source]
 
+
+class Dispatch(DispatchEnv):
     def test_new_worktree_follows_the_convention(self):
         self.assertEqual(self.worktree, os.path.join(self.tmp.name, "wt", "alpha", "A-1"))
         self.assertTrue(os.path.isdir(self.worktree))
@@ -173,6 +188,15 @@ launch = ["true"]
         self.assertEqual(sessions.every(), [])
         self.assertFalse(os.path.exists(self.record))
 
+    def test_a_plan_runs_in_the_main_checkout_of_its_repo(self):
+        self.ok(self.alpha, "init", "P-1", "--kind", "plan", "--title", "Plan")
+        self.assertEqual(store.read("alpha", "P-1")[0].get("worktree", ""), "")
+        self.ok(self.alpha, "approve", "P-1", "--cast", "planner=fake:m1", "--cast", "reviewer=fake2:m2")
+        header = store.read("alpha", "P-1")[0]
+        self.assertEqual(header["next"], "planner")
+        dry = self.ok(self.alpha, "dispatch", "P-1", "--dry-run")
+        self.assertIn(f"would run in {os.path.realpath(self.alpha)}", dry)
+
     def test_a_missing_binary_frees_the_item(self):
         with open(self.config, "a", encoding="utf-8") as target:
             target.write('[agents.ghost]\nlaunch = ["/nonexistent/agent", "{prompt}"]\n')
@@ -180,6 +204,330 @@ launch = ["true"]
         failed = self.cli(self.alpha, "dispatch", "A-1")
         self.assertIn("could not start ghost", failed.stderr)
         self.assertEqual(store.read("alpha", "A-1")[0]["holder"], "")
+
+    def test_a_failed_launch_closes_its_attempt_and_the_next_one_counts_on(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.ghost]\nlaunch = ["/nonexistent/agent", "{prompt}"]\n')
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=ghost:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        self.cli(self.alpha, "dispatch", "A-1")
+        entry = sessions.every()[0]["history"][0]
+        self.assertEqual((entry["outcome"], bool(entry["ended"])), ("no se pudo lanzar", True))
+        self.assertIn("could not start ghost", entry["cause"])
+        self.ok(self.alpha, "approve", "A-1", "--cast", "coder=fake:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        self.ok(self.alpha, "dispatch", "A-1")
+        self.settle(turn=0)
+        history = sessions.turn_history("alpha", "A-1", "0")
+        self.assertEqual([attempt["number"] for _, attempt in history], [1, 2])
+        self.assertEqual(history[0][1]["outcome"], "no se pudo lanzar")
+        self.assertTrue(history[0][1]["ended"])
+
+
+class RolePermissions(DispatchEnv):
+    def extras(self):
+        with open(self.record + ".extra", encoding="utf-8") as source:
+            return [json.loads(line) for line in source]
+
+    def approve(self, coder="fake:m1", reviewer="fake2:m2", qa="fake2:m3"):
+        self.ok(self.alpha, "approve", "A-1", "--cast", f"coder={coder}", "--cast", f"reviewer={reviewer}", "--cast", f"qa={qa}")
+
+    def drive(self):
+        for turn in range(3):
+            self.ok(self.alpha, "dispatch", "A-1")
+            self.settle(turn=turn)
+
+    def test_process_exit_records_usage_for_each_dispatched_role(self):
+        self.env["FAKE_USAGE"] = os.path.join(os.path.dirname(__file__), "fixtures", "usage", "codex-first.jsonl")
+        self.approve()
+        self.drive()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            sessions.settle_all()
+            records = sessions.every()
+            if all(record["state"] == "finished" for record in records):
+                break
+            time.sleep(0.05)
+        expected = json.loads(open(self.env["FAKE_USAGE"], encoding="utf-8").read())["usage"]
+        for record in records:
+            self.assertEqual(record["attempt"], 1)
+            self.assertEqual(len(record["usage"]), 1)
+            self.assertEqual(record["usage"][0]["tokens"]["input"], expected["input_tokens"])
+        header, history = store.read("alpha", "A-1")
+        self.assertEqual(header["turn"], "3")
+        self.assertEqual(history.count("## usage ·"), 3)
+
+    def test_each_role_receives_the_settings_of_its_profile(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[permissions.alpha]\nallow = ["Bash(make test *)"]\n')
+        self.approve()
+        self.drive()
+        by_role = {e["role"]: e["settings"]["permissions"] for e in self.extras()}
+        self.assertEqual(set(by_role), {"coder", "reviewer", "qa"})
+        for role, rules in by_role.items():
+            self.assertIn("Read", rules["allow"])
+            self.assertIn("Bash(git status *)", rules["allow"])
+            self.assertIn("Bash(make test *)", rules["allow"])
+            self.assertTrue(any(r.startswith("Bash(python3 -I ") and r.endswith(" post *)") for r in rules["allow"]))
+            for denied in ("Bash(git push *)", "Bash(gh *)", "Bash(glab *)", "Read(**/.env)"):
+                self.assertIn(denied, rules["deny"])
+            self.assertFalse([r for r in rules["allow"] if re.search(r"\w=\S*\*", r)])
+        self.assertIn("Edit", by_role["coder"]["allow"])
+        self.assertIn("Write", by_role["coder"]["allow"])
+        self.assertIn("Bash(git commit *)", by_role["coder"]["allow"])
+        self.assertIn("Bash(git add -A *)", by_role["coder"]["deny"])
+        for role in ("reviewer", "qa"):
+            self.assertNotIn("Edit", by_role[role]["allow"])
+            self.assertNotIn("Write", by_role[role]["allow"])
+            self.assertFalse([r for r in by_role[role]["allow"] if "git commit" in r or "git add" in r])
+
+    def test_the_settings_file_goes_when_the_session_closes(self):
+        self.approve()
+        self.ok(self.alpha, "dispatch", "A-1")
+        self.settle(turn=0)
+        time.sleep(0.5)
+        sessions.settle_all()
+        record = [s for s in sessions.every() if s["role"] == "coder"][0]
+        self.assertEqual(record["state"], "finished")
+        self.assertEqual(os.listdir(os.path.join(self.home, "agents")), [])
+
+    def test_codex_sandbox_follows_the_role_and_codex_home_is_per_agent(self):
+        self.approve(coder="fcodex:m1", reviewer="fcodex:m2", qa="fcodex:m3")
+        self.drive()
+        coder, reviewer, qa = self.extras()
+        self.assertEqual((coder["sandbox"], coder["add_dir"]), ("danger-full-access", ""))
+        for other in (reviewer, qa):
+            self.assertEqual((other["sandbox"], other["add_dir"]), ("workspace-write", self.home))
+        self.assertEqual(coder["codex_home"], os.path.join(self.tmp.name, "codex-home"))
+
+    def test_agents_run_in_their_own_group_with_stdin_closed(self):
+        self.approve()
+        self.ok(self.alpha, "dispatch", "A-1")
+        self.settle(turn=0)
+        extra = self.extras()[0]
+        self.assertEqual(extra["stdin"], "")
+        self.assertTrue(extra["group_leader"])
+
+    def test_dispatch_checks_everything_before_taking_the_item(self):
+        self.approve(coder="badtpl:m1")
+        failed = self.cli(self.alpha, "dispatch", "A-1")
+        self.assertIn("unknown placeholder {nope}", failed.stderr)
+        self.assertEqual(sessions.every(), [])
+        self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
+
+    def test_a_failure_after_taking_the_item_frees_it_and_the_settings(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.ghost]\nlaunch = ["/nonexistent/agent", "--settings", "{settings}", "{prompt}"]\n')
+        self.approve(coder="ghost:m1")
+        self.assertIn("could not start ghost", self.cli(self.alpha, "dispatch", "A-1").stderr)
+        self.assertEqual(store.read("alpha", "A-1")[0]["holder"], "")
+        self.assertEqual(os.listdir(os.path.join(self.home, "agents")), [])
+        self.assertEqual([s["state"] for s in sessions.every()], ["left"])
+
+    def test_it_does_not_launch_over_a_running_attempt(self):
+        self.approve()
+        sleeper = subprocess.Popen(("sleep", "30"))
+        self.addCleanup(sleeper.kill)
+        record = sessions.create("fake", "coder", repo="alpha", item="A-1", model="m1", mode="headless")
+        sessions.touch(record, pid=sleeper.pid, pid_start=sessions.process_stat(sleeper.pid)[1], launched_turn="0")
+        busy = self.cli(self.alpha, "dispatch", "A-1")
+        self.assertIn(f"session {record['id']} is still running", busy.stderr)
+        self.assertFalse(os.path.exists(self.record))
+
+    def test_a_process_that_ends_without_posting_dies_and_the_next_launch_is_a_retry(self):
+        self.env["FAKE_CRASH"] = "1"
+        self.approve()
+        self.ok(self.alpha, "dispatch", "A-1")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not os.path.exists(self.record + ".extra"):
+            time.sleep(0.1)
+        time.sleep(0.5)
+        sessions.settle_all()
+        self.assertEqual(sessions.every()[0]["state"], "died")
+        self.assertNotIn("reintento", self.extras()[0]["prompt"])
+        self.ok(self.alpha, "dispatch", "A-1")
+        self.settle(turn=0)
+        retry = self.extras()[1]["prompt"]
+        self.assertIn("reintento del mismo turno", retry)
+        self.assertNotIn("nueva ronda", retry)
+        self.assertEqual([r[0] for r in self.records()], ["launch", "resume"])
+        self.assertEqual(len(sessions.every()), 1)
+
+    def test_a_failure_after_the_process_started_ends_it_before_freeing_the_item(self):
+        from unittest import mock
+
+        from pantheon import dispatch
+
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.slow]\nlaunch = ["sh", "-c", "(trap \'\' TERM; exec sleep 30) & wait", "x", "{prompt}"]\n')
+        self.approve(coder="slow:m1")
+        real = sessions.touch
+        launched = []
+
+        def failing(record, **changes):
+            if changes.get("pid"):
+                launched.append(changes["pid"])
+                raise OSError("disk full")
+            return real(record, **changes)
+
+        with mock.patch.object(sessions, "touch", failing):
+            with self.assertRaises(dispatch.Unsettled):
+                dispatch.run("alpha", "A-1")
+        self.assertEqual(len(launched), 1)
+        self.assertFalse(sessions.pid_running(launched[0]))
+        self.assertFalse(sessions.group_alive(launched[0]))
+        header = store.read("alpha", "A-1")[0]
+        dead = sessions.load(header["holder"])
+        self.assertEqual((dead["state"], dead["uncertain"], dead["launching"]), ("died", True, ""))
+        self.assertFalse(sessions.holder_alive(header))
+        self.assertIsNone(dispatch.running_attempt("alpha", "A-1"))
+
+    def test_a_left_session_whose_process_still_runs_blocks_a_launch_and_leave_stops_it(self):
+        self.approve()
+        sleeper = subprocess.Popen(("sleep", "30"), start_new_session=True)
+        self.addCleanup(sleeper.kill)
+        record = sessions.create("fake", "coder", repo="alpha", item="A-1", model="m1", mode="headless")
+        start = sessions.process_stat(sleeper.pid)[1]
+        sessions.touch(record, pid=sleeper.pid, pid_start=start, state="left")
+        self.assertIn("is still running", self.cli(self.alpha, "dispatch", "A-1").stderr)
+        sessions.touch(record, pid=sleeper.pid, pid_start=start, state="active")
+        self.ok(self.alpha, "leave", record["id"])
+        sleeper.wait(timeout=10)
+        self.assertEqual(sessions.load(record["id"])["state"], "left")
+
+    def test_an_unconfirmed_stop_after_a_failed_save_keeps_the_identity_and_the_hold(self):
+        from unittest import mock
+
+        from pantheon import dispatch
+
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[agents.slow]\nlaunch = ["sh", "-c", "sleep 30", "x"]\n')
+        self.approve(coder="slow:m1")
+        real = sessions.touch
+        launched = []
+
+        def failing(record, **changes):
+            if changes.get("pid"):
+                launched.append(changes["pid"])
+                raise OSError("disk full")
+            return real(record, **changes)
+
+        real_stop = sessions.stop_group
+        with mock.patch.object(sessions, "touch", failing), mock.patch.object(sessions, "stop_group", lambda *a, **k: False):
+            with self.assertRaises(dispatch.Stuck):
+                dispatch.run("alpha", "A-1")
+        self.addCleanup(real_stop, launched[0], 0.2)
+        header = store.read("alpha", "A-1")[0]
+        saved = sessions.load(header["holder"])
+        self.assertEqual((saved["pid"], saved["pgid"], saved["state"], saved["stuck"]), (launched[0], launched[0], "active", True))
+        self.assertTrue(sessions.running(saved))
+        self.assertEqual(dispatch.running_attempt("alpha", "A-1")["id"], saved["id"])
+        self.assertRaises(dispatch.Busy, dispatch.run, "alpha", "A-1")
+
+    def test_a_group_is_confirmed_gone_only_when_every_process_is(self):
+        from unittest import mock
+
+        leader = subprocess.Popen(
+            ("sh", "-c", "(trap '' TERM; exec sleep 30) & exit 0"), start_new_session=True
+        )
+        leader.wait()
+        self.assertTrue(sessions.group_alive(leader.pid))
+        self.assertFalse(sessions.pid_running(leader.pid))
+        record = {"mode": "headless", "pid": leader.pid, "pid_start": ""}
+        self.assertTrue(sessions.running(record))
+        with mock.patch.object(sessions.os, "killpg", side_effect=PermissionError):
+            self.assertFalse(sessions.stop_group(leader.pid))
+        self.assertTrue(sessions.stop_group(leader.pid, grace=0.2))
+        self.assertFalse(sessions.group_alive(leader.pid))
+
+    def test_a_new_round_is_not_a_retry(self):
+        self.env["FAKE_REVIEWER"] = "CHANGES_REQUESTED,APPROVED"
+        self.approve()
+        for turn in range(3):
+            self.ok(self.alpha, "dispatch", "A-1")
+            self.settle(turn=turn)
+        coder_prompts = [e["prompt"] for e in self.extras() if e["role"] == "coder"]
+        self.assertIn("nueva ronda", coder_prompts[1])
+        self.assertNotIn("reintento", coder_prompts[1])
+
+    def test_join_continues_the_live_session_and_prints_no_export(self):
+        first = self.ok(self.alpha, "join", "A-1", "--role", "coder", "--agent", "claude", "--model", "claude-m")
+        second = self.ok(self.alpha, "join", "A-1", "--role", "coder", "--agent", "claude", "--model", "claude-m")
+        self.assertEqual(first.split()[1], second.split()[1])
+        self.assertNotIn("export", first + second)
+        self.assertEqual(len(sessions.every()), 1)
+        other = self.ok(self.alpha, "join", "A-1", "--role", "coder", "--agent", "codex", "--model", "gpt-x")
+        self.assertNotEqual(other.split()[1], first.split()[1])
+
+    def test_every_role_settings_carry_an_empty_attribution_and_the_command_has_one_settings(self):
+        self.approve()
+        self.drive()
+        for extra in self.extras():
+            self.assertEqual(extra["settings"]["attribution"], {"commit": "", "pr": "", "sessionUrl": False})
+        for builtin in ("launch", "resume"):
+            template = agents.definition("claude")[builtin]
+            self.assertEqual(template.count("--settings"), 1)
+            self.assertEqual(template[template.index("--settings") + 1], "{settings}")
+        for builtin in ("launch", "resume"):
+            template = agents.definition("codex")[builtin]
+            self.assertIn(agents.CODEX_NO_ATTRIBUTION, template)
+
+    def test_a_derived_codex_resume_uses_overrides_instead_of_exec_only_options(self):
+        launch = [
+            "env", "CODEX_HOME=/x", "codex", "exec", "--json", "--skip-git-repo-check", "-c", agents.CODEX_NO_ATTRIBUTION,
+            "--sandbox", "{sandbox}", "--add-dir", "{board}", "--model", "{model}", "{prompt}",
+        ]
+        resume = agents.derive_resume(launch)
+        self.assertEqual(
+            resume,
+            [
+                "env", "CODEX_HOME=/x", "codex", "exec", "resume", "{session}", "--json", "--skip-git-repo-check",
+                "-c", agents.CODEX_NO_ATTRIBUTION, "-c", 'sandbox_mode="{sandbox}"', "-c", "{writable}",
+                "--model", "{model}", "{prompt}",
+            ],
+        )
+        for forbidden in ("--sandbox", "--add-dir"):
+            self.assertNotIn(forbidden, resume)
+        literal = agents.derive_resume(["codex", "exec", "--sandbox", "read-only", "--add-dir", "/b", "{prompt}"])
+        self.assertNotIn("--sandbox", literal)
+        self.assertIn('sandbox_mode="read-only"', literal)
+        self.assertIn('sandbox_workspace_write.writable_roots=["/b"]', literal)
+        agents.check_template(resume)
+        values = {"sandbox": "danger-full-access", "board": "", "writable": "", "settings": ""}
+        filled = agents.argv(resume, "P", "T1", "m", **values)
+        self.assertIn('sandbox_mode="danger-full-access"', filled)
+        self.assertNotIn("--add-dir", filled)
+        self.assertEqual(filled[-3:], ["--model", "m", "P"])
+
+    def test_resume_is_derived_from_launch(self):
+        self.assertEqual(
+            agents.derive_resume(["c", "--session-id", "{session}", "{prompt}"]), ["c", "--resume", "{session}", "{prompt}"]
+        )
+        self.assertEqual(
+            agents.derive_resume(["codex", "exec", "--json", "{prompt}"]),
+            ["codex", "exec", "resume", "{session}", "--json", "{prompt}"],
+        )
+        self.assertEqual(agents.derive_resume(["tool", "{prompt}"]), [])
+        self.assertEqual(agents.definition("noresume")["resume"], [])
+        self.assertEqual(agents.definition("claude")["resume"][:4], ["claude", "-p", "--resume", "{session}"])
+        self.assertIn("resume", agents.definition("codex")["resume"])
+
+    def test_the_codex_conversation_id_comes_from_the_json_of_the_first_turn(self):
+        log = os.path.join(self.tmp.name, "codex.log")
+        with open(log, "w", encoding="utf-8") as target:
+            target.write('$ codex exec\nnot json\n{"type":"thread.started","thread_id":"t-123"}\n{"type":"turn.completed"}\n')
+        self.assertEqual(sessions.harness_id(log), "t-123")
+        self.assertEqual(sessions.harness_id(os.path.join(self.tmp.name, "none.log")), "")
+
+    def test_the_prompt_names_the_configured_command(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[pantheon]\ncommand = "python3 -I /stable/pantheon.py"\n')
+        self.approve()
+        self.ok(self.alpha, "dispatch", "A-1")
+        self.settle(turn=0)
+        self.assertIn("python3 -I /stable/pantheon.py post alpha/A-1", self.extras()[0]["prompt"])
+
+    def test_tests_do_not_inherit_a_session(self):
+        self.assertNotIn("PANTHEON_SESSION", os.environ)
+        self.assertNotIn("PANTHEON_SESSION", self.env)
 
 
 if __name__ == "__main__":

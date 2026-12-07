@@ -45,7 +45,13 @@ def parse_steps(text):
             raise ValueError(f"step {number} appears twice")
         body = " ".join(lines)
         found = NEEDS.search(body)
-        needs = tuple(int(n) for n in re.findall(r"\d+", found.group(1))) if found else ()
+        value = found.group(1).strip() if found else "none"
+        if value.lower() in ("nada", "none"):
+            needs = ()
+        elif re.fullmatch(r"\d+(?:(?:\s*,\s*|\s+(?:y|and)\s+)\d+)*", value):
+            needs = tuple(int(n) for n in re.findall(r"\d+", value))
+        else:
+            raise ValueError(f"step {number} has invalid dependencies: {value!r}")
         steps[number] = (title_of(lines[0]), tuple(dict.fromkeys(needs)))
     check(steps)
     return steps

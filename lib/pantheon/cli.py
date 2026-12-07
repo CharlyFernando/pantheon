@@ -7,13 +7,15 @@ the current repo, or at every repo outside git or with `--all`.
 
 import argparse
 import os
+import secrets
 import subprocess
 import sys
 import time
 
-from . import agents, board, dispatch, plans, sessions, store
+from . import agents, authorship, board, dispatch, elios, permissions, plans, sessions, store
 
 ROLES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "roles")
+COMMON_RULES = os.path.join(os.path.dirname(ROLES_DIR), "rules", "autoria.md")
 AGENT_ROLES = tuple(r for r in board.ROLES if r != "human")
 BEAT_SECONDS = 30
 
@@ -47,11 +49,16 @@ def identity(args, required=True):
 
 
 def role_contract(role):
+    """The contract of `role`; an agent's also carries the common rules."""
     try:
         with open(os.path.join(ROLES_DIR, f"{role}.md"), encoding="utf-8") as source:
-            return source.read().strip()
+            contract = source.read().strip()
     except FileNotFoundError:
         return ""
+    if role == "human":
+        return contract
+    with open(COMMON_RULES, encoding="utf-8") as source:
+        return f"{contract}\n\n{source.read().strip()}"
 
 
 def resolve(ref, explicit_repo=None):
@@ -92,8 +99,11 @@ def read_existing(slug, item):
 
 def text_of(args):
     if getattr(args, "file", None):
-        with open(args.file, encoding="utf-8") as source:
-            return source.read()
+        try:
+            with open(args.file, encoding="utf-8") as source:
+                return source.read()
+        except (OSError, UnicodeError) as error:
+            raise Failure(f"cannot read {args.file}: {error}") from error
     return getattr(args, "message", None) or ""
 
 
@@ -143,6 +153,10 @@ def cmd_init(args):
     if not slug:
         raise Failure("not inside a git repo; name the repo with --repo")
     store.check_name("item", args.item)
+    board.parse_flow(args.flow, args.kind)
+    store.validate_header(vars(args))
+    if args.max_rounds < 1:
+        raise Failure("--max-rounds must be positive")
     store.repo_dir(slug, common)
     with store.locked(slug):
         path = store.item_path(slug, args.item)
@@ -170,7 +184,7 @@ def cmd_init(args):
                     f"plan {args.plan} v{plan_header.get('plan_version', '0')} is not approved by the human"
                 )
             steps = plans.read_steps(plan_header.get("steps"))
-            if steps and args.step not in steps:
+            if args.step not in steps:
                 raise Failure(f"plan {args.plan} has no step {args.step}")
             pairs = [(name, h) for _, name, h, _ in store.items([slug])]
             if any(h.get("plan") == args.plan and h.get("step") == str(args.step) for _, h in pairs):
@@ -241,6 +255,7 @@ def cmd_approve(args):
             raise Failure(e) from e
         header["cast"] = agents.format_cast(cast)
         header["approved"] = board.now_stamp()
+        header["approval"] = secrets.token_hex(4)
         header, history = board.apply_note(header, history, "human", f"Approved for dispatch. Cast: {header['cast']}")
         store.write(slug, item, header, history)
     print(f"approved {slug}/{item}: {header['cast']}")
@@ -255,6 +270,7 @@ def cmd_revoke(args):
     with store.locked(slug):
         header, history = read_existing(slug, item)
         header["approved"] = ""
+        header["approval"] = ""
         header, history = board.apply_note(header, history, "human", "Dispatch approval revoked.")
         store.write(slug, item, header, history)
     print(f"revoked {slug}/{item}")
@@ -276,10 +292,46 @@ def cmd_dispatch(args):
     return dispatch_one(slug, item, args.dry_run)
 
 
+def cmd_elios(args):
+    human_only("elios")
+    if args.install:
+        try:
+            print("\n".join(elios.install()))
+        except (ValueError, OSError) as e:
+            raise Failure(e) from e
+        return 0
+    try:
+        if args.dry_run:
+            lines = elios.preview()
+            print("\n".join(lines) if lines else "nothing to launch")
+            return 0
+        elios.serve(once=args.once, interval=args.interval)
+    except elios.AlreadyRunning as e:
+        print(f"error: {e}", file=sys.stderr)
+        return elios.ALREADY_RUNNING
+    except (elios.StateError, agents.StateError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return elios.STATE_UNREADABLE
+    return 0
+
+
+def cmd_alerts(args):
+    """The `alert` notes of every item in scope, oldest first."""
+    rows = []
+    for slug, name, _, history in store.items(scope(args)):
+        if args.item and args.item not in (name, f"{slug}/{name}"):
+            continue
+        rows += [(stamp, f"{slug}/{name}", author, text) for stamp, author, text in board.keyed_notes(history, "alert")]
+    for stamp, ref, author, text in sorted(rows):
+        print(f"{stamp}  {ref}  {author}: {text}")
+    if not rows:
+        print("no alerts")
+    return 0
+
+
 def cmd_plan(args):
     slug, item = resolve(args.item, args.repo)
-    with open(args.file, encoding="utf-8") as source:
-        text = source.read()
+    text = text_of(args)
     if not text.strip():
         raise Failure("the plan is empty")
     role, record = identity(args)
@@ -297,9 +349,60 @@ def cmd_plan(args):
             header["steps"] = plans.format_steps(plans.parse_steps(text))
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
-        store.write_text(store.plan_path(slug, item), text.strip() + "\n")
+        header["approved_version"] = ""
         store.write(slug, item, header, history)
+        store.write_text(store.plan_path(slug, item), text.strip() + "\n")
     print(f"plan {slug}/{item} v{header['plan_version']}")
+    return 0
+
+
+def current_commit(header, supplied=None):
+    """Validate against the declared branch, not whichever branch is checked out."""
+    worktree, branch = header.get("worktree"), header.get("branch", "")
+    tip = store.git(worktree, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}") if worktree and branch else None
+    commit = store.git(worktree, "rev-parse", "--verify", f"{supplied}^{{commit}}") if worktree and supplied else None
+    if not commit or commit != tip:
+        raise ValueError("the commit must exist and be the tip of the item's branch")
+    return commit
+
+
+def model_aliases():
+    return store.load_config().get("models", {}).get("aliases", {})
+
+
+def helper_models(values, aliases):
+    helpers = []
+    for value in values or []:
+        agent, sep, model = value.partition(":")
+        if not sep or not agent or not model:
+            raise ValueError("--helper requires agent:model")
+        store.check_name("helper agent", agent)
+        helpers.append(f"{agent}:{board.exact_model(model, aliases)}")
+    return helpers
+
+
+def refuse_attribution(slug, item, commit):
+    header, _ = read_existing(slug, item)
+    found = authorship.check_commit(header.get("worktree"), commit, header.get("branch", ""))
+    if found:
+        lines = "\n".join(f"  {sha}: {line}" for sha, line in found)
+        raise Failure(
+            f"these commits credit an agent:\n{lines}\n"
+            "fix them if they are not pushed; otherwise post with --next human and no --commit"
+        )
+
+
+def cmd_authorship(args):
+    if args.commit:
+        cwd = os.getcwd()
+        if not authorship.commits_to_check(cwd, args.commit):
+            raise Failure(f"no commit {args.commit} here")
+        found = [f"{sha}: {line}" for sha, line in authorship.check_commit(cwd, args.commit)]
+    else:
+        found = authorship.find(text_of(args))
+    if found:
+        raise Failure("agent attribution found:\n" + "\n".join(f"  {line}" for line in found))
+    print("no agent attribution")
     return 0
 
 
@@ -309,21 +412,41 @@ def cmd_post(args):
     if not text.strip():
         raise Failure("a post needs -m TEXT or --file PATH")
     role, record = identity(args)
+    board.check_description(role, text, board.findings_of(args.findings or ""))
+    if args.commit and role != "human":
+        refuse_attribution(slug, item, args.commit)
     with store.locked(slug):
         header, history = read_existing(slug, item)
         try:
+            aliases = model_aliases()
+            commit = args.commit
+            if header.get("kind", "change") != "plan":
+                if role == "coder" and args.next != "human":
+                    commit = current_commit(header, commit)
+                elif role == "coder" and commit:
+                    commit = current_commit(header, commit)
+                elif role in board.CHECKERS and args.verdict:
+                    evaluated = current_commit(header, commit or header.get("commit"))
+                    if evaluated != header.get("commit"):
+                        raise ValueError("the evaluated commit is not the current coder commit")
+                    commit = None
+            model = record.get("model") if record else None
+            if model:
+                model = board.exact_model(model, aliases)
             header, history = board.apply_post(
                 header,
                 history,
                 role,
                 args.next,
                 text,
-                commit=args.commit,
+                commit=commit,
                 verdict=args.verdict,
                 findings=(args.findings or "").split(","),
                 agent=record["agent"] if record else None,
                 session_id=record["id"] if record else None,
-                model=record.get("model") if record else None,
+                model=model,
+                helpers=helper_models(args.helper, aliases),
+                aliases=aliases,
                 live_holder=sessions.holder_alive(header),
             )
         except (PermissionError, ValueError) as e:
@@ -337,12 +460,15 @@ def cmd_post(args):
     return 0
 
 
-def available(header, role, after_turn, record):
+def available(header, role, after_turn, record, history=""):
     """Whether the turn is `role`'s past `after_turn` and no other live session holds it."""
     if not board.ready(header, role, after_turn):
         return False
-    if record and role in board.CHECKERS and board.same_model(record.get("model"), header.get("coder_model")):
-        return False
+    if record and role in board.CHECKERS:
+        try:
+            board.check_model(header, history, role, record.get("model"), model_aliases())
+        except (PermissionError, ValueError):
+            return False
     holder = sessions.holder_alive(header)
     return not holder or (record is not None and holder == record["id"])
 
@@ -393,7 +519,7 @@ def cmd_wait(args):
             header, history = store.read(slug, item)
         except (OSError, ValueError):
             header, history = {}, ""
-        if header and available(header, role, args.after_turn, record):
+        if header and available(header, role, args.after_turn, record, history):
             print_item(slug, header, board.last_post(history))
             return 0
         if deadline is not None and time.monotonic() >= deadline:
@@ -424,7 +550,7 @@ def cmd_inbox(args):
         pending = [
             (slug, name, header, history)
             for slug, name, header, history in store.items(slugs)
-            if available(header, role, 0, record)
+            if available(header, role, -1, record, history)
             or (f"{slug}/{name}" in current and already.get(f"{slug}/{name}") != current[f"{slug}/{name}"])
         ]
         if pending:
@@ -445,8 +571,24 @@ def take(slug, item, role, record):
     read_existing(slug, item)
     try:
         sessions.hold(slug, item, role, record)
-    except PermissionError as e:
+    except (PermissionError, ValueError) as e:
         raise Failure(e) from e
+
+
+def live_session(agent, role, slug, item, model):
+    """The live session of the same agent, role and item, which a new join continues."""
+    sessions.settle_all()
+    for record in reversed(sessions.every()):
+        if (
+            record.get("agent") == agent
+            and record.get("role") == role
+            and record.get("repo") == slug
+            and record.get("item") == item
+            and record.get("model", "") == (model or "")
+            and sessions.alive(record)
+        ):
+            return record
+    return None
 
 
 def cmd_join(args):
@@ -456,19 +598,23 @@ def cmd_join(args):
     else:
         slug, _ = store.current_repo(args.repo)
         item = None
-    try:
-        record = sessions.create(
-            args.agent,
-            args.role,
-            repo=slug,
-            item=item,
-            model=args.model,
-            mode=args.mode,
-            harness_session=args.harness_session,
-            pid=args.pid,
-        )
-    except ValueError as e:
-        raise Failure(e) from e
+    record = live_session(args.agent, args.role, slug, item, args.model) if item else None
+    if record:
+        record = sessions.touch(record)
+    else:
+        try:
+            record = sessions.create(
+                args.agent,
+                args.role,
+                repo=slug,
+                item=item,
+                model=args.model,
+                mode=args.mode,
+                harness_session=args.harness_session,
+                pid=args.pid,
+            )
+        except ValueError as e:
+            raise Failure(e) from e
     state = "no item yet: wait with inbox"
     if item:
         try:
@@ -477,7 +623,7 @@ def cmd_join(args):
         except Failure as e:
             state = f"waiting on {slug}/{item}: {e}"
     print(f"session {record['id']} · {board.signature(args.role, args.agent)} · {state}")
-    print(f"export PANTHEON_SESSION={record['id']}")
+    print(f"pass --session {record['id']} to every command")
     contract = role_contract(args.role)
     if contract:
         print()
@@ -524,7 +670,7 @@ def cmd_heartbeat(args):
         record = sessions.require(args.session)
     except ValueError as e:
         raise Failure(e) from e
-    print(f"{record['id']} alive")
+    print(f"{record['id']} {sessions.status(record)}")
     return 0
 
 
@@ -532,7 +678,11 @@ def cmd_leave(args):
     record = sessions.load(args.session)
     if record is None:
         raise Failure(f"no session {args.session}")
+    if record.get("mode") == "headless" and record.get("pid") and sessions.running(record):
+        if not sessions.stop_group(record["pid"]):
+            raise Failure(f"could not stop the processes of {record['id']}; it keeps its items")
     sessions.save({**record, "state": "left", "heartbeat": sessions.stamp()})
+    permissions.remove_settings(record["id"])
     released = release_all(record["id"])
     print(f"{record['id']} left" + (f"; released {', '.join(released)}" if released else ""))
     return 0
@@ -540,9 +690,10 @@ def cmd_leave(args):
 
 def cmd_sessions(args):
     rows = []
+    sessions.settle_all()
     for record in sessions.every():
         state = sessions.status(record)
-        if state == "left" and not args.all:
+        if state in ("left", "finished") and not args.all:
             continue
         where = f"{record['repo']}/{record['item']}" if record.get("item") else record.get("repo", "")
         rows.append(
@@ -615,7 +766,7 @@ def cmd_list(args):
             plan_cell(h),
             h.get("updated", ""),
         )
-        for slug, name, h, _ in store.items(scope(args))
+        for slug, name, h, _ in store.items(scope(args), warn=True)
         if not args.role or h.get("next") == args.role
     ]
     table(("ITEM", "TITLE", "TURN", "NEXT", "HOLDER", "VERDICT", "MR", "PLAN", "UPDATED"), rows)
@@ -625,7 +776,13 @@ def cmd_list(args):
 def cmd_show(args):
     slug, item = resolve(args.item, args.repo)
     header, history = read_existing(slug, item)
-    print(store.render(header, history), end="")
+    print(store.render(header, board.brief_history(history) if args.brief else history), end="")
+    if args.brief and header.get("commit"):
+        result = subprocess.run(
+            ("git", "show", "--stat", "--oneline", header["commit"], "--"),
+            cwd=header.get("worktree") or store.main_checkout(slug), capture_output=True, text=True,
+        )
+        print(result.stdout if result.returncode == 0 else result.stderr, end="")
     context = plan_context(slug, header)
     if context:
         print()
@@ -710,6 +867,7 @@ def parser():
     post.add_argument("item")
     post.add_argument("--next", choices=board.ROLES, help="default: the flow; agents may only escalate to human")
     post.add_argument("--commit")
+    post.add_argument("--helper", action="append", help="coder helper agent:model, repeatable")
     post.add_argument("--verdict", choices=board.VERDICTS)
     post.add_argument("--findings")
     post.add_argument("--mr", help="record the MR or PR number")
@@ -726,6 +884,7 @@ def parser():
 
     show = commands.add_parser("show", parents=[common], help="print an item with its history")
     show.add_argument("item")
+    show.add_argument("--brief", action="store_true")
     show.set_defaults(run=cmd_show)
 
     inbox = commands.add_parser("inbox", parents=[common, actor], help="block until any item is yours")
@@ -779,6 +938,18 @@ def parser():
     launch.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     launch.set_defaults(run=cmd_dispatch)
 
+    watcher = commands.add_parser("elios", help="watch every board: launch approved turns, free dead sessions' items, notify")
+    watcher.add_argument("--once", action="store_true", help="look once and exit")
+    watcher.add_argument("--interval", type=float, help="seconds between looks (default: [elios] interval_seconds, 5)")
+    watcher.add_argument("--dry-run", action="store_true", help="print the turns it would launch now, and change nothing")
+    watcher.add_argument("--install", action="store_true", help="write the systemd user unit with this PATH and enable it")
+    watcher.set_defaults(run=cmd_elios)
+
+    alerts = commands.add_parser("alerts", parents=[common], help="what Elios did and why: its `alert` notes")
+    alerts.add_argument("item", nargs="?", help="one item; default: every item in scope")
+    alerts.add_argument("--all", action="store_true", help="every repo")
+    alerts.set_defaults(run=cmd_alerts)
+
     claim = commands.add_parser("claim", parents=[common, actor], help="hold an item whose turn is yours")
     claim.add_argument("item")
     claim.set_defaults(run=cmd_claim)
@@ -799,6 +970,13 @@ def parser():
     listing_sessions.add_argument("--all", action="store_true", help="also the sessions that left")
     listing_sessions.set_defaults(run=cmd_sessions)
 
+    author = commands.add_parser("authorship", help="check a text or a commit for agent attribution")
+    source = author.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", help="an MR or PR description, or a comment")
+    source.add_argument("-m", "--message")
+    source.add_argument("--commit", help="a commit of the repo in the current directory")
+    author.set_defaults(run=cmd_authorship)
+
     role = commands.add_parser("role", help="print a role's contract")
     role.add_argument("name", choices=board.ROLES)
     role.set_defaults(run=cmd_role)
@@ -809,7 +987,7 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         return args.run(args) or 0
-    except (Failure, ValueError) as e:
+    except (Failure, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

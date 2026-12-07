@@ -88,6 +88,43 @@ pantheon revoke TASK-42              # nadie más se lanza hasta una nueva aprob
   `resume`, `enabled`, `headless`, `model`), sobre valores por defecto para
   `claude`, `gentle`, `opencode`, `codex` (desactivado) y `antigravity`.
 
+## Elios: el vigilante
+
+Si el servicio está activo, `pantheon elios` lanza cada turno aprobado y
+libre, y avisa al humano. Solo lo ejecuta el humano.
+
+- Lanza cada turno una sola vez por aprobación. Si un agente termina sin
+  postear o vence la sesión que tenía el ítem, Elios libera el ítem, avisa y
+  no reintenta: el humano usa `dispatch` o vuelve a aprobar.
+- **Si te lanzaron sin interfaz:** postea siempre antes de terminar. Si no
+  puedes seguir, escala con `--next human`; salir sin postear cuenta como una
+  caída. Mientras tengas el ítem y tu proceso siga vivo, Elios mantiene tu
+  lease.
+- **Si trabajas en una sesión interactiva:** toma el ítem con `join` o
+  `claim` antes de empezar y renueva el heartbeat. Si un turno aprobado está
+  libre, Elios puede lanzar a otro agente, salvo en los repos de
+  `[elios] notify_only`.
+- `pantheon elios --dry-run` muestra qué lanzaría, sin cambiar nada.
+
+## Autoría: sin atribución a agentes
+
+Ningún commit, MR, PR, comentario del forge ni documento lleva firma o marca de
+agua de un agente, aunque el harness la añada por defecto. La regla completa es
+`rules/autoria.md`, y `join` y `role` la imprimen con el contrato de cada rol
+de agente.
+
+- Los comandos por defecto de `claude` y `codex` desactivan su atribución. Si
+  la config redefine `launch` o `resume`, debe incluir esas opciones. En una
+  sesión interactiva depende de la configuración de cada harness.
+- `post --commit` de un agente revisa ese commit y los que solo están en la
+  rama del ítem, y rechaza el post si alguno acredita a un agente. No
+  reescribe nada. Si git no encuentra el commit, no hay nada que revisar.
+- `pantheon authorship --file pr.md` revisa una descripción antes de dársela
+  al humano; también acepta `-m TEXTO` o `--commit <sha>` (solo ese commit).
+  Sale con 1 y muestra las líneas si encuentra atribución.
+- Detecta formatos de firma conocidos, no cualquier redacción. Los coautores
+  humanos y las menciones técnicas a un producto se permiten.
+
 ## Metadata de un ítem
 
 | Campo | Para qué |
@@ -132,6 +169,9 @@ queda como `escalated`). El humano lo manda a cualquiera con `--next`; sin
 
 - El coder postea con `--commit` (sha completo) y, en el texto, qué cambió,
   por qué y cómo lo probó. Responde cada hallazgo por su clave.
+- El coder no deja comentarios inline en el código (nombres claros o
+  docstrings; solo directivas de herramientas), y el reviewer los marca con
+  la clave `comment`.
 - El reviewer lee `git show <commit>` y el código alrededor, no el resumen.
 - El QA ejecuta: tests, la app o el navegador, y anota qué vio.
 - Reviewer y QA corren un **modelo** distinto al del coder (`coder_model`);

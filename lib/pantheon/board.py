@@ -17,6 +17,7 @@ than the one its coder ran.
 """
 
 import datetime
+import re
 
 ROLES = ("human", "orchestrator", "planner", "coder", "reviewer", "qa")
 FLOW_ROLES = ("planner", "coder", "reviewer", "qa")
@@ -107,6 +108,63 @@ def same_model(a, b):
     return bool(bare(a)) and bare(a) == bare(b)
 
 
+def exact_model(name, aliases=None):
+    """Resolve ambiguous family aliases only through an explicit exact mapping."""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("a checker needs an explicit model")
+    bare = name.lower().rsplit("/", 1)[-1].split(":", 1)[0]
+    if bare in ("opus", "sonnet", "haiku"):
+        resolved = (aliases or {}).get(bare, "")
+        if not resolved or resolved.lower().rsplit("/", 1)[-1].split(":", 1)[0] in ("opus", "sonnet", "haiku"):
+            raise ValueError(f"model alias {name!r} needs an exact [models.aliases] mapping")
+        return resolved
+    return name
+
+
+def posts(history):
+    """Yield role and generated metadata from turn records, excluding notes and prose."""
+    for section in re.split(r"(?m)^## ", history):
+        title, _, body = section.partition("\n")
+        match = re.match(r"turn \d+ · (\w+)(?:@| |$)", title)
+        if not match:
+            continue
+        metadata = {}
+        for line in body.lstrip("\n").splitlines():
+            if not line.startswith("- "):
+                break
+            key, sep, value = line[2:].partition(": ")
+            if sep:
+                metadata.setdefault(key, []).append(value)
+        yield match.group(1), metadata
+
+
+def coder_models(header, history):
+    models = [header.get("coder_model", "")]
+    for role, metadata in posts(history):
+        if role == "coder":
+            models.extend(metadata.get("model", []))
+            models.extend(value.partition(":")[2] for value in metadata.get("helper", []))
+    return [model for model in models if model]
+
+
+def check_model(header, history, role, model, aliases=None):
+    if role not in CHECKERS:
+        return
+    model = exact_model(model, aliases)
+    for producer in coder_models(header, history):
+        if same_model(model, producer):
+            raise PermissionError(f"the coder of {header.get('item')} ran {producer}; a {role} runs another model")
+
+
+def previous_rejection(history, role):
+    previous = []
+    for author, metadata in posts(history):
+        if author == role and any(value in SENDS_BACK for value in metadata.get("verdict", [])):
+            previous = findings_of(",".join(metadata.get("findings", [])))
+    return previous
+
+
 def flow_next(header, role, verdict):
     """The role the flow hands the turn to after `role` posts `verdict`."""
     flow = flow_of(header)
@@ -120,7 +178,7 @@ def flow_next(header, role, verdict):
     return "human"
 
 
-def next_role(header, role, wanted, verdict, findings):
+def next_role(header, role, wanted, verdict, findings, history=""):
     """The role that posts next, and why the human takes over when it does.
 
     The human goes where it says; with a verdict and no --next it follows the
@@ -140,13 +198,13 @@ def next_role(header, role, wanted, verdict, findings):
         return computed, ""
     if int(header.get("round", "1")) >= int(header.get("max_rounds", "3")):
         return "human", "round limit reached"
-    previous = findings_of(header.get("findings"))
-    if findings and previous == findings and header.get("verdict") in SENDS_BACK:
+    previous = previous_rejection(history, role)
+    if findings and previous == findings:
         return "human", "the review repeats the previous findings"
     return computed, ""
 
 
-def check_claim(header, role, session_id, live_holder, model=None):
+def check_claim(header, role, session_id, live_holder, model=None, history="", aliases=None):
     """Refuse a session acting on an item that is not its turn, that another live session holds,
     or whose coder ran the same model.
 
@@ -158,10 +216,7 @@ def check_claim(header, role, session_id, live_holder, model=None):
         raise PermissionError(f"it is {header.get('next')}'s turn, not {role}'s")
     if live_holder and live_holder != session_id:
         raise PermissionError(f"{header.get('item')} is held by session {live_holder}")
-    if role in CHECKERS and same_model(model, header.get("coder_model")):
-        raise PermissionError(
-            f"the coder of {header.get('item')} ran {header.get('coder_model')}; a {role} runs another model"
-        )
+    check_model(header, history, role, model, aliases)
 
 
 def signature(role, agent=None, session_id=None):
@@ -180,6 +235,42 @@ def check_verdict(role, verdict):
         raise ValueError(f"a {role} posts {', '.join(allowed)}, not {verdict}")
 
 
+POST_SECTIONS = {
+    "coder": ("Qué hice", "Por qué", "Cómo lo probé"),
+    "reviewer": ("Fallos", "Observaciones"),
+    "qa": ("Fallos", "Observaciones"),
+}
+
+
+def check_description(role, text, findings=()):
+    """Require the role's headings and the key of every declared finding."""
+    matches = list(re.finditer(r"(?m)^#{1,6} +([^\n]+?) *#* *$", text))
+    headings = [match.group(1) for match in matches]
+    for section in POST_SECTIONS.get(role, ()):
+        if section not in headings:
+            raise ValueError(f"missing section: {section}")
+    if role in CHECKERS:
+        start = next(match.end() for match in matches if match.group(1) == "Fallos")
+        end = next((match.start() for match in matches if match.start() > start and match.group(1) == "Observaciones"), len(text))
+        failures = text[start:end]
+        for key in findings:
+            if key and not re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", failures):
+                raise ValueError(f"Fallos needs finding key: {key}")
+
+
+def brief_history(history):
+    """Keep task notes from the human and the latest turn description of each role."""
+    latest = {}
+    task = []
+    for section in re.split(r"(?m)(?=^## (?:turn \d+ ·|note ·|usage ·))", history):
+        match = re.match(r"## turn \d+ · (\w+)(?:@| )", section)
+        if match:
+            latest[match.group(1)] = section.rstrip()
+        elif not task and section.startswith("## note · human") and "Approved for dispatch." not in section:
+            task.append(section.rstrip())
+    return "\n\n".join(task + list(latest.values())) + "\n"
+
+
 def apply_post(
     header,
     history,
@@ -194,6 +285,8 @@ def apply_post(
     session_id=None,
     model=None,
     live_holder="",
+    helpers=None,
+    aliases=None,
 ):
     """Return the header and history after `role` posts `text`.
 
@@ -203,11 +296,17 @@ def apply_post(
     if role not in ROLES or (wanted and wanted not in ROLES):
         raise ValueError(f"roles are {', '.join(ROLES)}")
     check_verdict(role, verdict)
-    check_claim(header, role, session_id, live_holder, model)
+    check_claim(header, role, session_id, live_holder, model, history, aliases)
     if not text.strip():
         raise ValueError("a post needs text")
+    if role in CHECKERS and not verdict and wanted != "human":
+        raise ValueError(f"a {role} needs --verdict unless escalating with --next human")
+    if header.get("kind") == "plan" and commit:
+        raise ValueError("a plan post carries no commit")
+    if helpers and role != "coder":
+        raise ValueError("only a coder declares helpers")
     found = findings_of(",".join(findings or []))
-    following, reason = next_role(header, role, wanted, verdict, found)
+    following, reason = next_role(header, role, wanted, verdict, found, history)
     approves_plan = role == "human" and verdict == "APPROVED" and header.get("kind") == "plan"
     if approves_plan:
         if header.get("plan_version", "0") == "0":
@@ -219,6 +318,16 @@ def apply_post(
         header["round"] = str(int(header.get("round", "1")) + 1)
     stamp = now_stamp(now)
     header.update({"turn": str(turn), "next": following, "reason": reason, "updated": stamp, "holder": ""})
+    if role == "coder" and commit and commit != header.get("commit"):
+        for checker in CHECKERS:
+            header.pop(f"{checker}_commit", None)
+            header.pop(f"{checker}_verdict", None)
+        header.update(verdict="", findings="")
+    if verdict == "PASSED" and role == "qa" and header.get("kind", "change") != "plan":
+        if not header.get("commit"):
+            raise ValueError("PASSED requires a current commit")
+        if "reviewer" in flow_of(header) and (header.get("reviewer_commit") != header["commit"] or header.get("reviewer_verdict") != "APPROVED"):
+            raise ValueError("PASSED requires APPROVED review on the current commit")
     if commit:
         header["commit"] = commit
     if role == "coder" and model:
@@ -226,11 +335,18 @@ def apply_post(
     if role in CHECKERS or (role == "human" and verdict):
         header["verdict"] = verdict or ""
         header["findings"] = ",".join(found)
+    if role in CHECKERS and verdict and header.get("kind", "change") != "plan":
+        header[f"{role}_commit"] = header.get("commit", "")
+        header[f"{role}_verdict"] = verdict
     if approves_plan:
         header["approved_version"] = header["plan_version"]
     details = [f"model: {model}"] if model else []
     if commit:
         details.append(f"commit: {commit}")
+    for helper in helpers or []:
+        details.append(f"helper: {helper}")
+    if role in CHECKERS and verdict and header.get("commit") and not commit:
+        details.append(f"commit: {header['commit']}")
     if verdict:
         details.append(f"verdict: {verdict}")
     if found:
@@ -243,15 +359,30 @@ def apply_post(
     return header, history.rstrip("\n") + "\n" + post
 
 
-def apply_note(header, history, role, text, now=None, agent=None, session_id=None):
-    """Append a note that takes no turn: the turn, holder and verdict stay as they are."""
+def apply_note(header, history, role, text, now=None, agent=None, session_id=None, key=None):
+    """Append a note that takes no turn: the turn, holder and verdict stay as they are.
+
+    A `key` (`alert`, `crash`) ends the title: `## note · elios · STAMP · alert`.
+    """
     if not text.strip():
         raise ValueError("a note needs text")
     header = dict(header)
     stamp = now_stamp(now)
     header["updated"] = stamp
-    title = f"## note · {signature(role, agent, session_id)} · {stamp}"
+    title = f"## note · {signature(role, agent, session_id)} · {stamp}" + (f" · {key}" if key else "")
     return header, history.rstrip("\n") + f"\n\n{title}\n\n{text.strip()}\n"
+
+
+def keyed_notes(history, key):
+    """[(stamp, author, text)] of the notes whose title ends in `· key`, oldest first."""
+    found = []
+    pattern = re.compile(r"## note · (.+?) · (\d{4}-\d\d-\d\dT[\d:]+Z) · " + re.escape(key) + r"$")
+    for section in re.split(r"(?m)^(?=## )", history):
+        title, _, body = section.partition("\n")
+        match = pattern.match(title.strip())
+        if match:
+            found.append((match.group(2), match.group(1), body.strip()))
+    return found
 
 
 def apply_plan(header, role, now=None, session_id=None, live_holder=""):

@@ -27,6 +27,7 @@ cumplir la herramienta, no la buena voluntad de cada agente.
 - [Inicio rápido](#inicio-rápido)
 - [Conceptos](#conceptos)
 - [Dispatch](#dispatch)
+- [Elios](#elios)
 - [Referencia de comandos](#referencia-de-comandos)
 - [Configuración](#configuración)
 - [Diseño](#diseño)
@@ -50,6 +51,8 @@ cumplir la herramienta, no la buena voluntad de cada agente.
 - **Lanzamiento sin interfaz.** Tras la aprobación humana, Pantheon lanza al
   agente que corresponde en el worktree del ítem y retoma su conversación en
   cada ronda.
+- **Vigilancia continua.** Elios, un servicio opcional, lanza los turnos
+  aprobados, detecta agentes caídos y sesiones vencidas, y avisa al humano.
 - **Planes con dependencias.** Un plan se divide en pasos, uno por MR o PR,
   con dependencias validadas. Un paso no se abre hasta que lo que necesita
   esté terminado.
@@ -227,6 +230,82 @@ pantheon revoke TASK-42        # retira la aprobación
 - Los agentes con interfaz propia (como un IDE) no se lanzan: Pantheon
   indica el comando `join` para unirse manualmente.
 
+### Permisos por rol
+
+`dispatch` genera los permisos de cada lanzamiento desde `lib/pantheon/permissions.py`,
+sea cual sea el agente que juegue el rol: todos pueden correr los comandos de
+Pantheon de su rol, git de lectura y leer; el coder además edita, `git add` y
+`git commit`; nadie hace push, usa `gh` o `glab` ni lee `.env`. Para Claude se
+escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
+cerrar la sesión. Para Codex el coder corre en `danger-full-access` (con
+`workspace-write` no podría escribir `.git`) y los demás roles en
+`workspace-write` con el home de Pantheon (boards y sesiones). Los permisos protegen
+contra errores, no contra un agente malicioso: todos usan el mismo usuario.
+
+Cada agente corre en su propio grupo de procesos con stdin cerrado. Al salir
+el proceso la sesión queda `finished` (posteó) o `died`. Un reintento del
+mismo turno se avisa en el prompt, distinto de una ronda nueva.
+
+## Elios
+
+Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
+
+- Lanza al agente del turno en cada ítem aprobado y libre, **una sola vez por
+  turno y aprobación**.
+- Mantiene vigente la sesión de un agente lanzado sin interfaz mientras tenga
+  el ítem tomado y su proceso siga corriendo, aunque el turno sea largo.
+- Cierra la sesión de un agente cuando su proceso termina (`finished` o
+  `died`) y captura sus tokens en esa misma pasada.
+- Si un intento termina sin publicar, deja un informe en el ítem (últimas
+  líneas del log, `git status --short`, duración y causa) y lo relanza **una
+  vez**, retomando la conversación si el agente la guardó. Si el segundo
+  también cae, el turno pasa al humano.
+- Un intento que pasa de `[sessions] max_turn_minutes` (60) se corta: SIGTERM
+  al grupo, SIGKILL a los 10 s, y solo cuando no queda ningún proceso del
+  grupo la sesión queda `died` y el ítem libre.
+- Un lanzamiento que no pudo guardar su pid deja una marca; Elios detiene lo
+  que quede del grupo, la limpia y relanza, sin comando humano.
+- Si un intento sale con un aviso de saldo, cuota o límite de uso, marca ese
+  agente no disponible en `<home>/agents-state.json`, avisa y pasa el turno
+  al humano sin gastar el reintento. Nada se lanza a un agente marcado: sus
+  turnos esperan con un solo aviso. Elios lo prueba (prompt de una palabra, sin
+  herramientas) a la hora de liberación o cada `[elios] recheck_minutes` (30),
+  y también lo reactiva si otra sesión suya termina bien. Los patrones están
+  en `agents.py`, con mensajes documentados y no capturados de una cuenta real.
+- Cada acción deja una nota `alert` («falló X porque Y; decidí Z; sigo») y un
+  aviso de escritorio; `pantheon alerts` las lista.
+- Avisa cuando un turno pasa al humano, cuando un agente debe unirse
+  manualmente (y, en `notify_only`, cuando le toca a un agente) y cuando un
+  paso de un plan aprobado queda listo. Al arrancar no avisa de lo ya pendiente.
+- Un `elios.json` ilegible detiene a Elios (código 5) en vez de pasar por un
+  primer arranque. Cada aprobación lleva un id propio (`approval`).
+
+Elios nunca aprueba, publica ni abre ítems. En su primera ejecución registra
+los turnos y pasos ya pendientes sin avisar de ellos, pero **sí lanza los
+turnos aprobados**. Conviene revisarlos antes:
+
+```bash
+pantheon elios --dry-run       # qué lanzaría ahora, sin cambiar nada
+```
+
+Si en un repositorio los turnos aprobados los toman sesiones interactivas,
+añádelo a `[elios] notify_only`: Elios lo vigila y avisa, pero no lanza
+agentes en él.
+
+Para instalarlo como servicio de usuario de systemd:
+
+```bash
+pantheon elios --install       # una vez: escribe la unidad con tu PATH y la activa
+journalctl --user -u pantheon-elios -f
+```
+
+La unidad lleva el `PATH` del shell que la instala, para que el servicio
+encuentre los ejecutables de los agentes.
+
+Detener o reiniciar el servicio no detiene a los agentes ya lanzados. Para
+que un ítem no lance más turnos, usa `pantheon revoke ITEM`. Solo puede haber
+un Elios por directorio de datos; un segundo termina con el código 4.
+
 ## Referencia de comandos
 
 | Comando | Descripción |
@@ -243,11 +322,14 @@ pantheon revoke TASK-42        # retira la aprobación
 | `approve ITEM` | Aprueba el ítem para dispatch con su reparto (`--cast`, `--dispatch`) |
 | `dispatch ITEM` | Lanza al agente del turno actual (`--dry-run`) |
 | `revoke ITEM` | Retira la aprobación |
+| `elios` | Vigila los boards (`--once`, `--interval`, `--dry-run`, `--install`) |
+| `alerts [ITEM]` | Lista las notas `alert` de Elios |
 | `join [ITEM]` | Inicia una sesión con un rol, un agente y un modelo |
 | `claim` / `release ITEM` | Toma o libera un ítem |
 | `heartbeat` / `leave SESSION` | Mantiene viva o cierra una sesión |
 | `sessions` | Sesiones activas y vencidas |
 | `role ROLE` | Muestra el contrato de un rol |
+| `authorship` | Busca atribución a agentes en un texto o commit (`--file`, `-m`, `--commit`) |
 | `repos` | Repositorios con board |
 
 Un ítem se referencia como `ITEM` dentro de su repositorio o como
@@ -266,6 +348,8 @@ Archivo opcional en `~/.config/pantheon/config.toml`:
 # Tiempo sin heartbeat tras el cual una sesión se considera vencida.
 [sessions]
 lease_minutes = 30
+# Un intento que pasa de esto se corta y se relanza una vez.
+max_turn_minutes = 60
 
 # Dónde crea `init --new-worktree` el worktree de cada ítem.
 [worktrees]
@@ -276,13 +360,34 @@ path = "~/code/{repo}-worktrees/{item}"
 planner = "claude"
 coder = "claude"
 
-# Cómo se lanza y se retoma un agente. Marcadores: {prompt} {session} {model} {skill}.
+# Cómo se lanza y se retoma un agente. Marcadores: {prompt} {session} {model}
+# {skill} {settings} {sandbox} {board} {writable}. Sin `resume`, se deriva de
+# `launch` (en Codex, --sandbox y --add-dir pasan a `-c`); `resume = []` dice
+# que no se puede retomar. {settings} lleva también la atribución vacía.
 [agents.claude]
-launch = ["claude", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"]
-resume = ["claude", "-p", "--resume", "{session}", "--model", "{model}", "{prompt}"]
+launch = ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "{prompt}"]
 
 [agents.codex]
 enabled = false
+# CODEX_HOME propio de este agente.
+# codex_home = "~/.codex-coder"
+
+# Ruta estable de Pantheon que reciben los agentes lanzados.
+[pantheon]
+# command = "python3 -I ~/.agents/skills/pantheon/pantheon.py"
+
+# Comandos de checks que cada rol puede correr en un repo (reglas de Claude Code).
+[permissions.alpha]
+allow = ["Bash(make test *)"]
+
+[elios]
+interval_seconds = 5
+# Cada cuántos minutos se prueba un agente sin saldo cuyo aviso no dio hora de liberación.
+recheck_minutes = 30
+# Comando de aviso. Marcadores: {title} {body}. Una lista vacía lo desactiva.
+notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]
+# Repositorios en los que Elios vigila y avisa, pero no lanza agentes.
+notify_only = []
 ```
 
 Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
@@ -306,6 +411,9 @@ Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
   ninguno existe solo por si acaso.
 - **El humano decide.** La herramienta nunca aprueba planes, mergea ni muta
   sistemas externos; esas acciones se devuelven al humano.
+- **Sin atribución a agentes.** Commits, MRs, PRs y documentación no llevan
+  firmas de agentes. La regla va en cada contrato, y `post --commit` rechaza
+  los commits de un agente que tengan firmas conocidas.
 - **Esperar sin polling.** `wait` e `inbox` están pensados para ejecutarse en
   segundo plano y despertar al agente cuando le toca.
 
@@ -322,9 +430,13 @@ pantheon/
 │   ├── sessions.py      Sesiones, heartbeat y vigencia
 │   ├── plans.py         Pasos de un plan y sus dependencias
 │   ├── agents.py        Definición de agentes y reparto por rol
+│   ├── authorship.py    Detección de atribución a agentes
 │   ├── dispatch.py      Lanzamiento y reanudación de agentes
+│   ├── elios.py         Vigilancia, lanzamiento automático y avisos
 │   └── cli.py           Interfaz de línea de comandos
 ├── roles/               Contratos de cada rol
+├── rules/               Reglas comunes a todos los agentes
+├── systemd/             Servicio de usuario de Elios
 └── tests/               Suite de tests
 ```
 
@@ -344,7 +456,7 @@ los datos del usuario.
 - [x] Roles, flujos y revisión cruzada
 - [x] Dependencias entre pasos de un plan
 - [x] Dispatch: reparto de agentes por rol y lanzamiento sin interfaz tras la aprobación humana
-- [ ] Elios: servicio que relanza turnos aprobados, vigila sesiones y envía notificaciones
+- [x] Elios: servicio que relanza turnos aprobados, vigila sesiones y envía notificaciones
 - [ ] Vista de estado global con el estado del MR o PR (GitLab y GitHub) y archivado
 - [ ] Instalación automática en las carpetas de skills de cada agente
 - [ ] Soporte multiplataforma: cualquier distribución Linux, macOS y Windows

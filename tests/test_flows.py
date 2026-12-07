@@ -9,13 +9,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from env import Env
+from env import Env, description
 
 from pantheon import board, store
 
 
 def post(state, role, text="x", wanted=None, **kw):
     header, history = state
+    if role == "coder" and header.get("kind") != "plan":
+        kw.setdefault("commit", "test-commit")
     return board.apply_post(header, history, role, wanted, text, **kw)
 
 
@@ -118,7 +120,7 @@ class FlowCli(Env):
     def test_a_full_cycle_with_three_agents(self):
         self.ok(self.alpha, "init", "A-1")
         coder = self.join(self.alpha, "coder", "A-1", model="claude-opus-5-5")
-        self.ok(self.alpha, "post", "A-1", "--session", coder, "--commit", "abc", "-m", "done")
+        self.ok(self.alpha, "post", "A-1", "--session", coder, "--commit", store.git(self.alpha, "rev-parse", "HEAD"), "-m", description("done"))
         same = self.ok(self.alpha, "join", "A-1", "--role", "reviewer", "--agent", "claude", "--model", "claude-opus-5-5")
         self.assertIn("runs another model", same)
         same_id = same.split()[1]
@@ -126,9 +128,9 @@ class FlowCli(Env):
         self.assertEqual(idle.returncode, 2, "a same-model reviewer is never offered the item")
 
         reviewer = self.join(self.alpha, "reviewer", "A-1", agent="gentle", model="deepseek-v4-pro")
-        self.ok(self.alpha, "post", "A-1", "--session", reviewer, "--verdict", "APPROVED", "-m", "clean")
+        self.ok(self.alpha, "post", "A-1", "--session", reviewer, "--verdict", "APPROVED", "-m", description("clean"))
         qa = self.join(self.alpha, "qa", "A-1", agent="opencode", model="gpt-5")
-        self.ok(self.alpha, "post", "A-1", "--session", qa, "--verdict", "PASSED", "-m", "works")
+        self.ok(self.alpha, "post", "A-1", "--session", qa, "--verdict", "PASSED", "-m", description("works"))
         header, history = store.read("alpha", "A-1")
         self.assertEqual((header["next"], header["verdict"], header["coder_model"]), ("human", "PASSED", "claude-opus-5-5"))
         self.assertIn(f"qa@opencode [{qa}] → human", history)
@@ -143,7 +145,7 @@ class FlowCli(Env):
     def test_a_wrong_next_is_refused_and_join_needs_a_model(self):
         self.ok(self.alpha, "init", "A-1")
         coder = self.join(self.alpha, "coder", "A-1")
-        wrong = self.cli(self.alpha, "post", "A-1", "--session", coder, "--next", "qa", "-m", "x")
+        wrong = self.cli(self.alpha, "post", "A-1", "--session", coder, "--next", "qa", "-m", description("x"), "--commit", store.git(self.alpha, "rev-parse", "HEAD"))
         self.assertIn("only the human redirects", wrong.stderr)
         self.assertEqual(self.cli(self.alpha, "join", "--role", "qa", "--agent", "claude").returncode, 2)
 
@@ -155,7 +157,7 @@ class FlowCli(Env):
         self.assertEqual((header["turn"], header["next"]), ("0", "coder"))
         self.assertIn(f"## note · orchestrator@claude [{orchestrator}]", history)
         self.ok(self.alpha, "note", "A-1", "--role", "human", "-m", "sí, con qa")
-        self.assertEqual(self.cli(self.alpha, "post", "A-1", "--session", orchestrator, "-m", "x").returncode, 1)
+        self.assertEqual(self.cli(self.alpha, "post", "A-1", "--session", orchestrator, "-m", description("x")).returncode, 1)
 
     def test_every_role_has_a_contract(self):
         for role in board.ROLES:

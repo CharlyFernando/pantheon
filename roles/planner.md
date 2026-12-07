@@ -14,5 +14,5 @@ Escribes el plan de un cambio que necesita varios MRs o PRs. No implementas.
   reviewer). Cada revisión del texto sube la versión.
 - **Solo el humano aprueba** un plan. Una vez aprobado, cada paso se abre como
   su propio ítem con `init X-N --plan PLAN --step N`.
-- **Al terminar tu turno,** lanzas `wait PLAN --session <id> --after-turn <tu turno>`
-  en segundo plano y paras.
+- **Al terminar tu turno:** sin interfaz, postea y termina; no ejecutes wait ni inbox.
+  Con interfaz, lanza `inbox --session <id>` en segundo plano y para.

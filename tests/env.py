@@ -11,7 +11,14 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 
 from pantheon import store
 
+os.environ.pop("PANTHEON_SESSION", None)
+
 SCRIPT = os.path.join(ROOT, "pantheon.py")
+
+
+def description(text):
+    """A complete post fixture for tests concerned with other turn rules."""
+    return f"## Qué hice\n{text}\n## Por qué\nFixture\n## Cómo lo probé\nTests\n## Fallos\nfix same {text}\n## Observaciones\nTests\n"
 
 
 def git(cwd, *args):
@@ -109,12 +116,13 @@ class Env(unittest.TestCase):
             target.write('[forges]\n"code.example.org" = "gitlab"\n')
         self.env = {**os.environ, "PANTHEON_HOME": self.home, "PANTHEON_CONFIG": self.config}
         os.environ.update(PANTHEON_HOME=self.home, PANTHEON_CONFIG=self.config)
+        self.addCleanup(self.restore_environment)
         self.alpha = make_repo(self.tmp.name, "alpha", "git@code.example.org:team/alpha.git")
         self.beta = make_repo(self.tmp.name, "beta", "https://github.com/me/beta.git")
         self.outside = os.path.join(self.tmp.name, "outside")
         os.makedirs(self.outside)
 
-    def tearDown(self):
+    def restore_environment(self):
         os.environ.pop("PANTHEON_HOME", None)
         os.environ.pop("PANTHEON_CONFIG", None)
         self.tmp.cleanup()
@@ -134,4 +142,4 @@ class Env(unittest.TestCase):
         extra = (item,) if item else ()
         extra += ("--model", model or f"{agent}-model")
         out = self.ok(cwd, "join", *extra, "--role", role, "--agent", agent)
-        return next(line.split("=", 1)[1] for line in out.splitlines() if line.startswith("export PANTHEON_SESSION="))
+        return out.split()[1]
