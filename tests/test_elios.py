@@ -299,7 +299,7 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
             target.write("===== stamp coder@claude\n$ claude -p\n")
         silent = elios.crash_report({**record, "agent": "claude", "log": empty}, "colgado", agents.read_log(empty))
         self.assertIn("sin líneas útiles", silent)
-        self.assertIn("--output-format json", silent)
+        self.assertIn("--output-format stream-json", silent)
         self.assertNotIn("line 0", silent)
 
     def test_an_unreadable_state_file_is_an_error_and_not_a_first_start(self):
