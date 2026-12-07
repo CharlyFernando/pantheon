@@ -19,6 +19,14 @@ otherwise the JSON of the log; never both summed. A counter that could not
 be measured stays None ("sin datos"): it is never turned into zero, and a
 counter that restarted or a file that is truncated or corrupt is reported as
 a gap instead of being hidden.
+
+`report` turns those entries into the usage model shared by the text form and
+`usage --json` (schema 1, documented in the README): `groups` by UTC day,
+item, plan, role and agent:model; `items` with every attempt of an item; and
+`cohorts`, one per plan, with cost per `PASSED`, success, rounds and retries
+as numerator and denominator. Prices come only from `[prices]`; a category
+without a rate is `sin precio` and an unreported counter is `sin datos`, and
+either keeps a total from being presented as complete.
 """
 
 import datetime
@@ -27,9 +35,10 @@ import json
 import os
 import re
 
-from . import store
+from . import prices, sessions, store
 
 FIELDS = ("input", "output", "cache_read", "cache_write")
+USAGE_SCHEMA = 1
 REQUIRED = ("input", "output", "cache_read")
 SCHEMA = 1
 
@@ -588,3 +597,427 @@ def summarize(entries):
         summary["totals"][field] = sum(known) if known else None
         summary["unmeasured"][field] = len(values) - len(known)
     return summary
+
+
+def day_of(entry):
+    """The UTC day (`YYYY-MM-DD`) of an attempt's interval start; "" when unknown."""
+    start = (entry.get("interval") or {}).get("start")
+    moment = parse_time(start) if start else None
+    return moment.strftime("%Y-%m-%d") if moment else ""
+
+
+def parts_of(entry):
+    """[(agent, model, tokens, cache_write_ttl)] of an attempt, split by the models it observed.
+
+    A transcript that mixed a subagent of another model keeps its tokens per
+    model in `by_model`; those parts are priced and grouped by their own
+    agent:model instead of charging them to the cast model.
+    """
+    observed = entry.get("by_model") or {}
+    model = entry.get("model", "")
+    if observed and (len(observed) > 1 or model not in observed):
+        return [
+            (entry.get("agent", ""), name, {field: observed[name].get(field) for field in FIELDS}, {})
+            for name in sorted(observed)
+        ]
+    return [(entry.get("agent", ""), model, entry.get("tokens") or {}, entry.get("cache_write_ttl") or {})]
+
+
+def part_cost(entry, agent, model, tokens, ttl, configured):
+    """Cost of one (agent, model) part of an attempt, or its reason for having none.
+
+    A measured category the prices do not name is `sin precio`; an attempt or
+    a required counter the harness did not report is `sin datos`. Neither is
+    ever read as zero, and a spend with either is not complete.
+    """
+    if entry.get("source") == "none":
+        return {"amount": None, "currency": None, "complete": False, "reasons": ["sin datos"]}
+    missing = [field for field in REQUIRED if tokens.get(field) is None]
+    if missing:
+        return {"amount": None, "currency": None, "complete": False, "reasons": [f"sin datos: {', '.join(missing)}"]}
+    price = prices.price_of(configured, agent, model)
+    key = f"{agent}:{model}"
+    if price is None:
+        return {"amount": None, "currency": None, "complete": False, "reasons": [f"sin precio: {key}"]}
+    amount, unpriced, currency = prices.cost({"tokens": tokens, "cache_write_ttl": ttl}, price)
+    if unpriced:
+        return {
+            "amount": None,
+            "currency": currency,
+            "complete": False,
+            "reasons": [f"sin precio: {key}/{category}" for category in unpriced],
+        }
+    return {"amount": round(amount, 6), "currency": currency, "complete": True, "reasons": []}
+
+
+def merge_costs(costs):
+    """The cost of several parts: its amount only when every part has one, in one currency."""
+    reasons = [reason for cost in costs for reason in cost["reasons"]]
+    if not costs:
+        reasons.append("sin datos")
+    currencies = {cost["currency"] for cost in costs if cost["currency"]}
+    if len(currencies) > 1:
+        reasons.append("monedas distintas")
+    complete = bool(costs) and all(cost["complete"] and cost["amount"] is not None for cost in costs) and len(currencies) <= 1
+    amount = None
+    if costs and len(currencies) <= 1 and all(cost["amount"] is not None for cost in costs):
+        amount = round(sum(cost["amount"] for cost in costs), 6)
+    return {"amount": amount, "currency": next(iter(currencies)) if len(currencies) == 1 else None, "complete": complete, "reasons": unique(reasons)}
+
+
+def with_coverage(cost, entries):
+    """`cost` marked partial when any attempt's coverage is not complete; also its coverage counts."""
+    counts = {}
+    for entry in entries:
+        coverage = entry.get("coverage", "none")
+        counts[coverage] = counts.get(coverage, 0) + 1
+    reasons = list(cost["reasons"])
+    for coverage in ("incomplete", "none"):
+        if counts.get(coverage):
+            reasons.append(f"cobertura {coverage}: {counts[coverage]} intento(s)")
+    complete = cost["complete"] and not counts.get("incomplete") and not counts.get("none")
+    return {**cost, "complete": complete, "reasons": unique(reasons)}, counts
+
+
+def unique(values):
+    return list(dict.fromkeys(values))
+
+
+def add_tokens(totals, unmeasured, tokens, fields=FIELDS):
+    for field in fields:
+        value = tokens.get(field)
+        if value is None:
+            unmeasured[field] = unmeasured.get(field, 0) + 1
+        else:
+            totals[field] = totals.get(field, 0) + value
+
+
+def plan_of(entry, headers):
+    item = entry.get("item", "")
+    return headers.get(f"{entry.get('repo', '')}/{item}", {}).get("plan", "") if item else ""
+
+
+def state_of(header):
+    """`passed`, `failed`, `abandoned` (the flow ended without either) or `open`."""
+    verdict = header.get("verdict", "")
+    if verdict == "PASSED":
+        return "passed"
+    if verdict == "FAILED":
+        return "failed"
+    if verdict == "NEEDS_DECISION":
+        return "abandoned"
+    return "open"
+
+
+def report(slugs, plan=None):
+    """The usage model of the given repos, optionally of one plan; see the module docstring.
+
+    Groups the attributed attempts of every session by UTC day, item, plan,
+    role and agent:model, keeps each item with all of its attempts, and
+    summarizes every closed cohort of a plan with its numerators and
+    denominators. The prices of `[prices]` price each attempt with the
+    agent:model it recorded, so a later change of cast never reprices history.
+    """
+    configured = prices.parse_prices()
+    headers = {f"{slug}/{name}": header for slug, name, header, _ in store.items(slugs)}
+    if plan is not None:
+        headers = {key: header for key, header in headers.items() if header.get("plan", "") == plan}
+    entries, seen = [], set()
+    for record in sessions.every():
+        for entry in record.get("usage") or []:
+            marker = (entry.get("session") or record.get("id", ""), entry.get("attempt"))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            repo = entry.get("repo", "")
+            if repo and repo not in slugs:
+                continue
+            if plan and plan_of(entry, headers) != plan:
+                continue
+            entries.append(entry)
+
+    grouped, per_item = {}, {}
+    for entry in entries:
+        day = day_of(entry)
+        item = f"{entry.get('repo', '')}/{entry['item']}" if entry.get("item") else ""
+        plan_name = plan_of(entry, headers)
+        parts = parts_of(entry)
+        for agent, model, tokens, ttl in parts:
+            key = (day, item, plan_name, entry.get("role", ""), agent, model)
+            group = grouped.setdefault(key, {"attempts": 0, "totals": {}, "unmeasured": {}, "coverage": {}, "costs": [], "entries": []})
+            group["attempts"] += 1
+            group["entries"].append(entry)
+            group["costs"].append(part_cost(entry, agent, model, tokens, ttl, configured))
+            add_tokens(group["totals"], group["unmeasured"], tokens)
+            if len(parts) == 1:
+                add_tokens(group["totals"], group["unmeasured"], entry, ("thinking", "requests"))
+            coverage = entry.get("coverage", "none")
+            group["coverage"][coverage] = group["coverage"].get(coverage, 0) + 1
+        if item:
+            per_item.setdefault(item, []).append(entry)
+
+    groups = []
+    for (day, item, plan_name, role, agent, model), group in sorted(grouped.items()):
+        cost, coverage = with_coverage(merge_costs(group["costs"]), group["entries"])
+        groups.append(
+            {
+                "day": day,
+                "item": item,
+                "plan": plan_name,
+                "role": role,
+                "agent": agent,
+                "model": model,
+                "attempts": group["attempts"],
+                "tokens": {field: group["totals"].get(field) for field in (*FIELDS, "thinking", "requests")},
+                "unmeasured": {field: group["unmeasured"].get(field, 0) for field in (*FIELDS, "thinking", "requests")},
+                "coverage": coverage,
+                "cost": cost,
+            }
+        )
+
+    items = []
+    for key in sorted(set(per_item) | set(headers)):
+        header = headers.get(key, {})
+        item_entries = per_item.get(key, [])
+        parts = [(entry, part) for entry in item_entries for part in parts_of(entry)]
+        cost, coverage = with_coverage(merge_costs([part_cost(entry, *part, configured) for entry, part in parts]), item_entries)
+        totals, unmeasured, roles = {}, {}, {}
+        for entry in item_entries:
+            add_tokens(totals, unmeasured, entry.get("tokens") or {})
+            add_tokens(totals, unmeasured, entry, ("thinking", "requests"))
+            role_key = (entry.get("role", ""), entry.get("agent", ""), entry.get("model", ""))
+            roles.setdefault(role_key, []).append(entry)
+        role_rows = []
+        for (role, agent, model), role_entries in sorted(roles.items()):
+            role_parts = [(entry, part) for entry in role_entries for part in parts_of(entry)]
+            role_cost, role_coverage = with_coverage(
+                merge_costs([part_cost(entry, *part, configured) for entry, part in role_parts]), role_entries
+            )
+            role_totals, role_unmeasured = {}, {}
+            for entry in role_entries:
+                add_tokens(role_totals, role_unmeasured, entry.get("tokens") or {})
+                add_tokens(role_totals, role_unmeasured, entry, ("thinking", "requests"))
+            role_rows.append(
+                {
+                    "role": role,
+                    "agent": agent,
+                    "model": model,
+                    "attempts": len(role_entries),
+                    "tokens": {field: role_totals.get(field) for field in (*FIELDS, "thinking", "requests")},
+                    "unmeasured": {field: role_unmeasured.get(field, 0) for field in (*FIELDS, "thinking", "requests")},
+                    "coverage": role_coverage,
+                    "cost": role_cost,
+                }
+            )
+        items.append(
+            {
+                "item": key,
+                "plan": header.get("plan", ""),
+                "kind": header.get("kind", ""),
+                "verdict": header.get("verdict", ""),
+                "state": state_of(header),
+                "rounds": int(header.get("round") or 0),
+                "days": sorted({day_of(entry) for entry in item_entries if day_of(entry)}),
+                "attempts": len(item_entries),
+                "tokens": {field: totals.get(field) for field in (*FIELDS, "thinking", "requests")},
+                "unmeasured": {field: unmeasured.get(field, 0) for field in (*FIELDS, "thinking", "requests")},
+                "coverage": coverage,
+                "cost": cost,
+                "roles": role_rows,
+            }
+        )
+
+    cohorts = []
+    closed = {}
+    for record in items:
+        if record["state"] == "open":
+            continue
+        closed.setdefault(record["plan"], []).append(record)
+    for plan_name in sorted(closed):
+        records = closed[plan_name]
+        keys = {record["item"] for record in records}
+        cohort_entries = [entry for key in keys for entry in per_item.get(key, [])]
+        spend, coverage = with_coverage(
+            merge_costs([part_cost(entry, *part, configured) for entry in cohort_entries for part in parts_of(entry)]),
+            cohort_entries,
+        )
+        states = {record["item"]: record["state"] for record in records}
+        unsuccessful = [
+            entry
+            for key in keys
+            for entry in per_item.get(key, [])
+            if states.get(key) in ("failed", "abandoned")
+        ]
+        if unsuccessful:
+            failed_spend, _ = with_coverage(
+                merge_costs([part_cost(entry, *part, configured) for entry in unsuccessful for part in parts_of(entry)]),
+                unsuccessful,
+            )
+        else:
+            failed_spend = {"amount": 0.0, "currency": spend["currency"], "complete": bool(spend["currency"]), "reasons": []}
+        passed = [record for record in records if record["state"] == "passed"]
+        rounds = [record["rounds"] or 1 for record in records]
+        attempts = sum(record["attempts"] for record in records)
+        retries = 0
+        for record in records:
+            roles = {}
+            for role_row in record["roles"]:
+                roles[role_row["role"]] = roles.get(role_row["role"], 0) + role_row["attempts"]
+            retries += sum(max(0, count - 1) for count in roles.values())
+        cohorts.append(
+            {
+                "plan": plan_name,
+                "currency": spend["currency"],
+                "complete": spend["complete"],
+                "reasons": spend["reasons"],
+                "items": {
+                    "attempted": len(records),
+                    "passed": len(passed),
+                    "failed": sum(1 for record in records if record["state"] == "failed"),
+                    "abandoned": sum(1 for record in records if record["state"] == "abandoned"),
+                },
+                "spend": spend,
+                "unsuccessful_spend": failed_spend,
+                "cost_per_passed": per_passed(spend, len(passed)),
+                "success": ratio(len(passed), len(records)),
+                "rounds": {
+                    "total": sum(rounds),
+                    "items": len(records),
+                    "mean": round(sum(rounds) / len(records), 3) if records else None,
+                    "multi": sum(1 for value in rounds if value > 1),
+                    "multi_rate": ratio(sum(1 for value in rounds if value > 1), len(records))["rate"],
+                },
+                "retries": ratio(retries, attempts),
+                "coverage": coverage,
+            }
+        )
+
+    total, _ = with_coverage(
+        merge_costs([part_cost(entry, *part, configured) for entry in entries for part in parts_of(entry)]),
+        entries,
+    )
+    if not entries:
+        total = {**total, "reasons": ["sin intentos medidos"]}
+    reasons = unique(total["reasons"] + ([reason for cohort in cohorts for reason in cohort["reasons"]]))
+    return {
+        "usage_schema": USAGE_SCHEMA,
+        "currency": total["currency"],
+        "complete": total["complete"] and all(cohort["complete"] for cohort in cohorts),
+        "reasons": reasons,
+        "prices": sorted(configured),
+        "days": sorted({group["day"] for group in groups if group["day"]}) + ([""] if any(not group["day"] for group in groups) else []),
+        "groups": groups,
+        "items": items,
+        "cohorts": cohorts,
+    }
+
+
+def per_passed(spend, passed):
+    """Cost per `PASSED` of a cohort: no division by zero, no number over an incomplete spend."""
+    if not passed:
+        return {"amount": None, "currency": spend["currency"], "complete": False, "reasons": ["sin PASSED"]}
+    if spend["amount"] is None:
+        return {"amount": None, "currency": spend["currency"], "complete": False, "reasons": unique(spend["reasons"] + ["gasto sin precio"])}
+    if not spend["complete"]:
+        return {"amount": None, "currency": spend["currency"], "complete": False, "reasons": unique(spend["reasons"] + ["gasto parcial"])}
+    return {"amount": round(spend["amount"] / passed, 6), "currency": spend["currency"], "complete": True, "reasons": []}
+
+
+def ratio(numerator, denominator):
+    return {"numerator": numerator, "denominator": denominator, "rate": round(numerator / denominator, 3) if denominator else None}
+
+
+def cost_text(cost):
+    """`sin precio`, `sin datos`, a partial amount or the amount, for the text report."""
+    if cost["amount"] is None:
+        kinds = []
+        if any(reason.startswith("sin precio") for reason in cost["reasons"]):
+            kinds.append("sin precio")
+        if any(reason.startswith("sin datos") or reason.startswith("cobertura none") for reason in cost["reasons"]):
+            kinds.append("sin datos")
+        return " + ".join(kinds) or "parcial"
+    text = f"{cost['amount']:.6g} {cost['currency'] or ''}".strip()
+    return text if cost["complete"] else f"{text} (parcial)"
+
+
+def render(report):
+    """The text form of `report`: the same data, grouped for reading."""
+    from . import dashboard
+
+    if report["complete"]:
+        head = f"===== usage · schema {report['usage_schema']} · completo ====="
+    else:
+        head = f"===== usage · schema {report['usage_schema']} · parcial ====="
+    lines = [head]
+    if report["currency"]:
+        lines.append(f"moneda: {report['currency']}")
+    for reason in report["reasons"]:
+        lines.append(f"parcial: {reason}")
+    if not report["groups"]:
+        lines.append("sin intentos medidos")
+    else:
+        rows = [
+            (
+                group["day"] or "sin día",
+                group["item"] or "sin atribución",
+                group["plan"] or "",
+                group["role"],
+                f"{group['agent']}:{group['model']}" if group["model"] else group["agent"],
+                str(group["attempts"]),
+                s(group["tokens"]["input"]),
+                s(group["tokens"]["output"]),
+                s(group["tokens"]["cache_read"]),
+                s(group["tokens"]["cache_write"]),
+                cost_text(group["cost"]),
+            )
+            for group in report["groups"]
+        ]
+        lines.append("")
+        lines += dashboard.table(("DÍA", "ÍTEM", "PLAN", "ROL", "AGENTE:MODELO", "INTENTOS", "INPUT", "OUTPUT", "CACHE_READ", "CACHE_WRITE", "COSTO"), rows)
+    measured = [record for record in report["items"] if record["attempts"]]
+    if measured:
+        lines.append("")
+        rows = [
+            (
+                record["item"],
+                record["state"],
+                str(record["attempts"]),
+                ", ".join(record["days"]) or "sin día",
+                s(record["tokens"]["input"]),
+                s(record["tokens"]["output"]),
+                cost_text(record["cost"]),
+            )
+            for record in measured
+        ]
+        lines += dashboard.table(("ÍTEM", "ESTADO", "INTENTOS", "DÍAS", "INPUT", "OUTPUT", "COSTO"), rows)
+    if report["cohorts"]:
+        lines.append("")
+        rows = []
+        for cohort in report["cohorts"]:
+            items = cohort["items"]
+            rows.append(
+                (
+                    cohort["plan"] or "(sin plan)",
+                    f"{items['passed']}/{items['attempted']}",
+                    cost_text(cohort["spend"]),
+                    cost_text(cohort["unsuccessful_spend"]),
+                    "sin PASSED" if not items["passed"] else cost_text(cohort["cost_per_passed"]),
+                    f"{cohort['rounds']['mean']:.2f}" if cohort["rounds"]["mean"] is not None else "sin datos",
+                    f"{cohort['rounds']['multi']}/{cohort['rounds']['items']}",
+                    f"{cohort['retries']['numerator']}/{cohort['retries']['denominator']}",
+                    coverage_text(cohort["coverage"]),
+                )
+            )
+        lines += dashboard.table(
+            ("COHORTE", "PASSED/INTENTADOS", "GASTO", "GASTO FALLIDOS", "COSTO/PASSED", "RONDAS MEDIA", "RONDAS >1", "REINTENTOS", "COBERTURA"),
+            rows,
+        )
+    return lines
+
+
+def coverage_text(coverage):
+    return " ".join(f"{name} {coverage[name]}" for name in ("complete", "incomplete", "none") if coverage.get(name))
+
+
+def s(value):
+    return "sin datos" if value is None else str(value)
