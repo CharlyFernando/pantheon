@@ -891,14 +891,15 @@ launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('
             self.approve("slow:m1", item=item)
         watcher = elios.Elios()
         watcher.tick()
-        self.assertEqual([r["item"] for r in sessions.every()], ["A-1", "A-2"])
+        self.assertEqual({r["item"] for r in sessions.every()}, {"A-1", "A-2"})
+        self.assertEqual(sum(sessions.running(r) for r in sessions.every()), 2)
         first = next(r for r in sessions.every() if r["item"] == "A-1")
         header, history = store.read("alpha", "A-1")
         store.write("alpha", "A-1", {**header, "next": "human", "holder": ""}, history)
         sessions.stop_group(first["pid"], grace=0.2)
         watcher.tick()
         self.assertEqual(len(sessions.every()), 3)
-        self.assertEqual(sessions.every()[-1]["item"], "A-3")
+        self.assertEqual({r["item"] for r in sessions.every()}, {"A-1", "A-2", "A-3"})
 
     def test_alerts_failures_filters_neutral_launches_in_json(self):
         self.approve("crash:m1")
