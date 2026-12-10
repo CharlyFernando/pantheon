@@ -448,6 +448,20 @@ def detect_billing(agent, text, now=None):
     """(cause, until) when `text` carries a billing or quota warning of `agent`, else None."""
     patterns = BILLING_PATTERNS.get(agent, ()) + BILLING_GENERIC
     for line in text.splitlines():
+        if agent == "claude":
+            try:
+                event = json.loads(line)
+            except ValueError:
+                event = None
+            if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+                info = event.get("rate_limit_info")
+                if isinstance(info, dict) and info.get("status") == "rejected":
+                    try:
+                        until = stamp(datetime.datetime.fromtimestamp(info["resetsAt"], datetime.timezone.utc))
+                    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                        until = ""
+                    return line.strip()[:EXCERPT], until
+                continue
         if any(re.search(pattern, line, re.I) for pattern in patterns):
             return line.strip()[:EXCERPT], release_time(line, now) or release_time(text, now)
     return None

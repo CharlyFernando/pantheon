@@ -27,9 +27,9 @@ Each look (`Elios.tick`) goes through every repo and:
    is unavailable: that turn waits, with one notice;
 9. tells the human about turns handed to them and steps that became ready.
 
-Every action of Elios leaves a note with the key `alert` in the item, of the
-form "falló X porque Y; decidí Z; sigo", and a desktop notice. `pantheon
-alerts` lists them. Elios never approves, posts, or opens an item.
+Every action of Elios leaves a note with the key `alert` in the item and a
+desktop notice. Failures use "falló X porque Y; decidí Z; sigo". `pantheon
+alerts --failures` lists failures. Elios never approves, posts, or opens an item.
 
 What it already did lives in `<home>/elios.json`, not in the items; a file
 that exists and cannot be read stops Elios instead of passing for a first
@@ -41,6 +41,7 @@ Config, all optional:
     [elios]
     interval_seconds = 5
     recheck_minutes = 30
+    max_launches_per_agent = 2
     notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]   # [] disables it
     notify_only = ["repo"]   # repos where Elios watches and notifies but launches nothing
 """
@@ -56,6 +57,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 from . import agents, board, commits, dispatch, orchestrator, permissions, plans, sessions, store
@@ -74,11 +76,12 @@ UNIT = "pantheon-elios.service"
 DEFAULTS = {
     "interval_seconds": 5,
     "recheck_minutes": 30,
+    "max_launches_per_agent": 2,
     "notify": ["notify-send", "-a", "Pantheon", "{title}", "{body}"],
     "notify_only": [],
 }
 REQUIRED_STATE = ("tried", "told", "ready")
-OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns", "recovering", "manual_turns")
+OPTIONAL_STATE = ("retried", "uncertain", "waiting", "waiting_order", "agent_turns", "recovering", "manual_turns")
 BY_HUMAN = re.compile(r"^## turn \d+ · human → ")
 
 
@@ -98,6 +101,9 @@ def settings():
     minutes = merged["recheck_minutes"]
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
         raise ValueError("[elios] recheck_minutes is a positive number")
+    limit = merged["max_launches_per_agent"]
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("[elios] max_launches_per_agent is a positive integer")
     return merged
 
 
@@ -336,6 +342,7 @@ class Elios:
         self.guarded("overdue attempts", self.cut_overdue)
         self.guarded("uncertain launches", self.settle_uncertain_launches)
         self.guarded("unfinished recoveries", self.finish_recoveries)
+        self.guarded("stale waits", self.clean_waiting)
         self.guarded("unavailable agents", self.review_agents)
         for slug, name, header, _ in store.items(store.repos()):
             if header.get("holder"):
@@ -343,7 +350,11 @@ class Elios:
         for slug, name, header, _ in store.items(store.repos()):
             if header.get("pending_commit"):
                 self.guarded(f"commit of {slug}/{name}", self.commit_pending, slug, name)
-        for slug, name, header, _ in store.items(store.repos()):
+        items = store.items(store.repos())
+        for slug, name, header, _ in items:
+            self.guarded(f"queue of {slug}/{name}", self.queue_turn, slug, name, header, notify_only)
+        items.sort(key=lambda item: abs(self.state["waiting_order"].get(f"{item[0]}/{item[1]}", 0)))
+        for slug, name, header, _ in items:
             self.guarded(f"launch of {slug}/{name}", self.launch, slug, name, header, notify_only)
         self.tell()
         self.save()
@@ -627,6 +638,13 @@ class Elios:
             return
         if not launchable(slug, ref, header, self.state["tried"], notify_only):
             return
+        role = header["next"]
+        agent = agents.parse_cast(header["cast"])[role][0]
+        active = sum(1 for record in sessions.every() if record.get("agent") == agent
+                     and record.get("mode") == "headless" and sessions.running(record))
+        if active >= settings()["max_launches_per_agent"]:
+            return
+        was_waiting = ref in self.state["waiting"] and self.state["waiting_order"].get(ref, 0) <= 0 and agent not in agents.unavailable()
         try:
             message = dispatch.run(slug, name)
         except (dispatch.Busy, dispatch.Unsettled):
@@ -636,6 +654,8 @@ class Elios:
             return
         except (dispatch.Refused, ValueError, OSError) as e:
             self.state["tried"][ref] = attempt_of(header)
+            self.state["waiting"].pop(ref, None)
+            self.state["waiting_order"].pop(ref, None)
             self.save()
             role = header.get("next")
             self.alert(
@@ -643,6 +663,8 @@ class Elios:
             )
             return
         self.state["tried"][ref] = attempt_of(header)
+        self.state["waiting"].pop(ref, None)
+        self.state["waiting_order"].pop(ref, None)
         self.save()
         role = header.get("next")
         if message.startswith(dispatch.MANUAL):
@@ -660,22 +682,45 @@ class Elios:
             self.silent.discard(ref)
             log(message)
         else:
-            self.alert(
-                slug,
-                name,
-                f"esperar el turno de {role}",
-                "nadie lo tenía y el ítem está aprobado",
-                f"lanzar al agente: {message}",
-                title=f"{ref}: launched {role}",
-            )
+            text = f"lancé a {role} con {agent} en el turno {header.get('turn')}"
+            if was_waiting:
+                text += f"; relanzo el turno: {agent} volvió"
+            self.note(slug, name, text, "alert")
+            notify(f"{ref}: launched {role}", text)
+
+    def enqueue(self, ref, header, agent):
+        key = f"{attempt_of(header)}|{agent}"
+        if self.state["waiting"].get(ref) != key:
+            self.state["waiting"][ref] = key
+            self.state["waiting_order"][ref] = time.time_ns()
+
+    def queue_turn(self, slug, name, header, notify_only):
+        ref = f"{slug}/{name}"
+        if not header.get("holder") and launchable(slug, ref, header, self.state["tried"], notify_only):
+            agent = agents.parse_cast(header["cast"])[header["next"]][0]
+            self.enqueue(ref, header, agent)
+
+    def clean_waiting(self):
+        current = {f"{slug}/{name}": header for slug, name, header, _ in store.items(store.repos())}
+        for ref, key in list(self.state["waiting"].items()):
+            header = current.get(ref, {})
+            try:
+                cast = agents.parse_cast(header.get("cast", ""))
+            except ValueError:
+                cast = {}
+            agent = cast.get(header.get("next"), ("",))[0]
+            if not header.get("approved") or not agent or key != f"{attempt_of(header)}|{agent}":
+                self.state["waiting"].pop(ref, None)
+                self.state["waiting_order"].pop(ref, None)
 
     def wait_for_agent(self, slug, name, header, why):
         ref = f"{slug}/{name}"
         agent = agents.parse_cast(header.get("cast", ""))[header["next"]][0]
         key = f"{attempt_of(header)}|{agent}"
-        if self.state["waiting"].get(ref) == key:
+        if self.state["waiting"].get(ref) == key and self.state["waiting_order"].get(ref, 0) < 0:
             return
         self.state["waiting"][ref] = key
+        self.state["waiting_order"][ref] = -abs(self.state["waiting_order"].get(ref) or time.time_ns())
         self.save()
         self.alert(
             slug,
@@ -698,15 +743,8 @@ class Elios:
         agent, model = agents.parse_cast(header["cast"])[header["next"]]
         who = f"{agent}:{model}" if model else agent
         slug, _, name = ref.partition("/")
-        self.alert(
-            slug,
-            name,
-            f"lanzar {header['next']}",
-            "este repo es solo de aviso (notify_only)",
-            f"avisarte que le toca a {who}",
-            title=f"{ref}: {header['next']} turn",
-            body=f"{who} is up; launch it with: pantheon dispatch {ref}",
-        )
+        self.note(slug, name, f"avisarte que le toca a {who}; este repo es solo de aviso (notify_only)", "alert")
+        notify(f"{ref}: {header['next']} turn", f"{who} is up; launch it with: pantheon dispatch {ref}")
 
     def review_agents(self):
         """Clear the agents that are back: a session of theirs ended well, or a probe answered."""
@@ -814,21 +852,8 @@ class Elios:
 
     def recover(self, agent, why):
         agents.clear_unavailable(agent)
-        waiting = [ref for ref, key in self.state["waiting"].items() if key.endswith(f"|{agent}")]
-        for ref in waiting:
-            del self.state["waiting"][ref]
         self.save()
-        notify(f"agent {agent} is available", f"{why}; the turns that waited for it launch now")
-        for ref in waiting:
-            slug, _, name = ref.partition("/")
-            self.alert(
-                slug,
-                name,
-                f"lanzar con {agent}",
-                "estaba sin saldo o cuota",
-                f"relanzar el turno: {agent} volvió ({why})",
-                title=f"{ref}: {agent} is back",
-            )
+        notify(f"agent {agent} is available", why)
 
     def tell_turn(self, ref, header, history):
         """Tell the human, once per turn, that it is theirs; not when they left it there."""
@@ -840,15 +865,8 @@ class Elios:
             return
         why = [part for part in (header.get("verdict"), header.get("reason")) if part]
         slug, _, name = ref.partition("/")
-        self.alert(
-            slug,
-            name,
-            "el avance automático del ítem",
-            f"el turno pasó al humano ({' · '.join(why) or 'sin motivo'})",
-            "avisarte",
-            title=f"{ref}: your turn",
-            body=" · ".join(why + [header.get("title") or f"turn {turn}"]),
-        )
+        self.note(slug, name, f"avisarte: el turno pasó al humano ({' · '.join(why) or 'sin motivo'})", "alert")
+        notify(f"{ref}: your turn", " · ".join(why + [header.get("title") or f"turn {turn}"]))
 
     def tell_ready(self, ref, header, pairs):
         """Tell the human which steps of an approved plan became ready."""
@@ -868,15 +886,8 @@ class Elios:
         slug, _, name = ref.partition("/")
         mandate = bool(header.get("orchestrator"))
         approver = ("la del orquestador", "the orchestrator's") if mandate else ("tu aprobación", "your")
-        self.alert(
-            slug,
-            name,
-            "el avance del plan",
-            f"los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y {approver[0]}",
-            "avisarte",
-            title=f"{ref}: steps ready",
-            body=f"Step {shown}{more} can start; each one needs its item and {approver[1]} approval.",
-        )
+        self.note(slug, name, f"avisarte: los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y {approver[0]}", "alert")
+        notify(f"{ref}: steps ready", f"Step {shown}{more} can start; each one needs its item and {approver[1]} approval.")
 
 
 def serve(once=False, interval=None):

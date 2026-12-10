@@ -366,8 +366,11 @@ Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
   error de configuración), guarda las últimas líneas en `probe_error` y avisa
   una sola vez por cada error distinto, diciendo que el lanzamiento está roto;
   no repite el aviso en cada rechequeo.
-- Cada acción deja una nota `alert` («falló X porque Y; decidí Z; sigo») y un
-  aviso de escritorio; `pantheon alerts` las lista.
+- Como máximo `[elios] max_launches_per_agent` intentos de un agente pueden
+  estar vivos a la vez (por defecto 2); los demás esperan por orden de llegada.
+  Las esperas obsoletas se eliminan al cambiar el turno o revocar la aprobación.
+- Cada acción deja una nota `alert` y un aviso de escritorio; `pantheon alerts`
+  las lista y `pantheon alerts --failures` muestra solo los fallos.
 - Avisa cuando un turno pasa al humano, cuando un agente debe unirse
   manualmente (y, en `notify_only`, cuando le toca a un agente) y cuando un
   paso de un plan aprobado queda listo. Al arrancar no avisa de lo ya pendiente.
@@ -569,6 +572,8 @@ allow = ["Bash(make test *)"]
 interval_seconds = 5
 # Cada cuántos minutos se prueba un agente sin saldo cuyo aviso no dio hora de liberación.
 recheck_minutes = 30
+# Máximo de intentos vivos por agente; los demás esperan su turno.
+max_launches_per_agent = 2
 # Comando de aviso. Marcadores: {title} {body}. Una lista vacía lo desactiva.
 notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]
 # Repositorios en los que Elios vigila y avisa, pero no lanza agentes.

@@ -550,6 +550,8 @@ def cmd_alerts(args):
         if args.item and args.item not in (name, f"{slug}/{name}"):
             continue
         rows += [(stamp, f"{slug}/{name}", author, text) for stamp, author, text in board.keyed_notes(history, "alert")]
+    if getattr(args, "failures", False):
+        rows = [row for row in rows if row[3].startswith("falló ")]
     if getattr(args, "json", False):
         emit_json({
             "alerts": [
@@ -1563,6 +1565,7 @@ def parser():
     alerts = commands.add_parser("alerts", parents=[common], help="what Elios and the orchestrator did and why: their `alert` notes")
     alerts.add_argument("item", nargs="?", help="one item; default: every item in scope")
     alerts.add_argument("--all", action="store_true", help="every repo")
+    alerts.add_argument("--failures", action="store_true", help="show only failure alerts")
     alerts.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     alerts.set_defaults(run=cmd_alerts)
 

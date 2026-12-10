@@ -473,7 +473,8 @@ launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('
         self.wait_children()
         notes = self.notes("alert")
         self.assertEqual(len(notes), 1)
-        self.assertRegex(notes[0][2], r"^falló esperar el turno de coder porque .*; decidí lanzar al agente: .*; sigo$")
+        self.assertRegex(notes[0][2], r"^lancé a coder con fake en el turno \d+$")
+        self.assertNotIn("lancé a coder", self.ok(self.alpha, "alerts", "--failures"))
         self.assertIn("launched coder", self.told()[0])
         watcher.tick()
         for _ in range(3):
@@ -851,6 +852,76 @@ launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('
             self.assertTrue(found, agent)
             self.assertEqual(found[0], line)
         self.assertIsNone(agents.detect_billing("claude", "Traceback: KeyError 'x'\nconnection reset"))
+
+    def test_claude_stream_quota_is_unavailable_without_retry(self):
+        event = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1796679600}}
+        for status in ("allowed", "allowed_warning"):
+            self.assertIsNone(agents.detect_billing("claude", json.dumps({**event, "rate_limit_info": {"status": status}})))
+        script = "print(" + repr(json.dumps(event)) + "); raise SystemExit(1)"
+        script = script.replace("{", "{{").replace("}", "}}")
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write(f'\n[agents.claude]\nlaunch = [{json.dumps(sys.executable)}, "-I", "-c", {json.dumps(script)}]\n')
+        self.approve("claude:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        watcher.tick()
+        self.assertEqual(agents.unavailable()["claude"]["until"], "2026-12-07T21:40:00Z")
+        self.assertEqual(watcher.state["retried"], {})
+        self.assertEqual(len(sessions.every()), 1)
+
+    def test_stale_waiting_is_removed_for_human_and_revoked_turns(self):
+        self.opened(self.alpha, "A-2", "--new-worktree")
+        self.approve(item="A-1")
+        self.approve(item="A-2")
+        agents.mark_unavailable("fake", "quota", "", "m1")
+        agents.update_unavailable("fake", checked=agents.stamp())
+        watcher = elios.Elios()
+        watcher.tick()
+        for item in ("A-1", "A-2"):
+            header, history = store.read("alpha", item)
+            store.write("alpha", item, {**header, **({"next": "human"} if item == "A-1" else {"approved": ""})}, history)
+        watcher.tick()
+        self.assertEqual(watcher.state["waiting"], {})
+
+    def test_launch_cap_drains_waiting_in_order(self):
+        for item in ("A-2", "A-3"):
+            self.opened(self.alpha, item, "--new-worktree")
+        for item in ("A-1", "A-2", "A-3"):
+            self.approve("slow:m1", item=item)
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertEqual([r["item"] for r in sessions.every()], ["A-1", "A-2"])
+        first = next(r for r in sessions.every() if r["item"] == "A-1")
+        header, history = store.read("alpha", "A-1")
+        store.write("alpha", "A-1", {**header, "next": "human", "holder": ""}, history)
+        sessions.stop_group(first["pid"], grace=0.2)
+        watcher.tick()
+        self.assertEqual(len(sessions.every()), 3)
+        self.assertEqual(sessions.every()[-1]["item"], "A-3")
+
+    def test_alerts_failures_filters_neutral_launches_in_json(self):
+        self.approve("crash:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        watcher.tick()
+        result = json.loads(self.ok(self.alpha, "alerts", "--failures", "--json"))
+        self.assertTrue(result["alerts"])
+        self.assertTrue(all(row["text"].startswith("falló ") for row in result["alerts"]))
+
+    def test_recovery_does_not_announce_revoked_turns(self):
+        self.approve()
+        agents.mark_unavailable("fake", "quota", "", "m1")
+        agents.update_unavailable("fake", checked=agents.stamp())
+        watcher = elios.Elios()
+        watcher.tick()
+        header, history = store.read("alpha", "A-1")
+        store.write("alpha", "A-1", {**header, "approved": ""}, history)
+        good = sessions.create("fake", "reviewer", repo="alpha", item="A-9", mode="headless")
+        sessions.save({**good, "state": "finished", "ended": sessions.stamp(sessions.utcnow() + datetime.timedelta(seconds=1))})
+        watcher.tick()
+        self.assertFalse(any("relanz" in note[2] for note in self.notes("alert")))
 
     def test_a_tick_closes_the_session_and_captures_the_tokens_without_anyone_reading_it(self):
         fixture = os.path.join(HERE, "fixtures", "usage", "codex-first.jsonl")
