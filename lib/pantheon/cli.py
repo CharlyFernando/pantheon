@@ -18,6 +18,7 @@ from . import (
     authorship,
     batch,
     board,
+    commits,
     dashboard,
     dispatch,
     elios,
@@ -674,16 +675,29 @@ def cmd_post(args):
         guard_turn(header, args)
         before = dict(header)
         try:
+            stage = list(args.stage or [])
+            if stage or args.commit_message:
+                if not (stage and args.commit_message):
+                    raise ValueError("--stage and --commit-message go together")
+                if args.commit:
+                    raise ValueError("post with --commit or with --stage, not both")
+                if role != "coder":
+                    raise ValueError("only a coder asks Pantheon to make its commit")
+                stage, commit_message = commits.check(header.get("worktree"), stage, args.commit_message)
+            else:
+                commit_message = ""
             mandate = orchestrator.mandate_of(slug, header)
             if role == "orchestrator":
                 orchestrator.require(slug, header, record)
             aliases = model_aliases()
             commit = args.commit
             if header.get("kind", "change") != "plan":
-                if role == "coder" and args.next != "human":
+                if role == "coder" and commit:
                     commit = current_commit(header, commit)
-                elif role == "coder" and commit:
-                    commit = current_commit(header, commit)
+                elif role == "coder" and not stage and args.next != "human":
+                    raise ValueError(
+                        "a coder posts a commit: --commit <sha>, or --stage <path> and --commit-message"
+                    )
                 elif role in board.CHECKERS and args.verdict:
                     evaluated = current_commit(header, commit or header.get("commit"))
                     if evaluated != header.get("commit"):
@@ -708,6 +722,8 @@ def cmd_post(args):
                 aliases=aliases,
                 live_holder=sessions.holder_alive(header),
                 operator="orchestrator" if mandate else "human",
+                stage=stage,
+                commit_message=commit_message,
             )
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
@@ -1412,6 +1428,11 @@ def parser():
     post.add_argument("item")
     post.add_argument("--next", choices=board.ROLES, help="default: the flow; agents may only escalate to human")
     post.add_argument("--commit")
+    post.add_argument(
+        "--stage", action="append",
+        help="a changed path for the commit Pantheon makes (repeatable; the alternative to --commit)",
+    )
+    post.add_argument("--commit-message", help="the message of the commit Pantheon makes, with --stage")
     post.add_argument("--helper", action="append", help="coder helper agent:model, repeatable")
     post.add_argument("--verdict", choices=board.VERDICTS)
     post.add_argument("--findings")

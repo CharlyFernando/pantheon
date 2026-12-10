@@ -40,6 +40,8 @@ HEADER_KEYS = (
     "forge",
     "mr",
     "commit",
+    "pending_commit",
+    "pending_message",
     "coder_model",
     "verdict",
     "findings",

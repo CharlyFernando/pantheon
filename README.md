@@ -116,6 +116,10 @@ pantheon init TASK-42 --title "Corregir el refresco de sesión"
 pantheon join TASK-42 --role coder --agent claude --model claude-opus-5-5
 pantheon post TASK-42 --session s-1a2b3c --commit <sha-completo> --file /tmp/coder-nota.md
 
+# Si su sandbox no deja escribir `.git` (Codex con `workspace-write`), pide el
+# commit y lo hace Pantheon: nombra cada archivo y da el mensaje.
+pantheon post TASK-42 --session s-1a2b3c --stage src/sesion.py --commit-message "fix: corregir el refresco" --file /tmp/coder-nota.md
+
 # El reviewer, con otro modelo, revisa el diff.
 pantheon join TASK-42 --role reviewer --agent gentle --model deepseek-v4-pro
 pantheon post TASK-42 --session s-4d5e6f --verdict APPROVED --file /tmp/review-nota.md
@@ -143,6 +147,7 @@ historial de turnos que solo crece.
 | `turn`, `next`, `round`, `max_rounds` | Turno actual, rol que debe actuar y rondas de revisión |
 | `holder` | Sesión que trabaja el ítem en este momento |
 | `branch`, `worktree`, `commit` | Ubicación del código y commit bajo revisión |
+| `pending_commit`, `pending_message` | Commit pedido por un coder que no puede escribirlo: rutas y mensaje, hasta que Elios lo hace y registra el SHA |
 | `coder_model` | Último modelo coder; la revisión cruzada considera también todos sus posts y ayudantes |
 | `cast`, `approved`, `approval` | Reparto, aprobación y su identidad única para dispatch |
 | `reviewer_commit`, `qa_commit` | SHA evaluado por reviewer y QA; ambos deben coincidir con el commit actual |
@@ -284,8 +289,21 @@ el worktree y el home de Pantheon (boards y sesiones) como únicas raíces
 escribibles; `danger-full-access` (o `--yolo`, `--dangerously-bypass…`) se
 rechaza por defecto y como override de una plantilla.
 
-Codex como coder puede hacer commits en un worktree con `workspace-write`.
-`tests/sandbox_commit_demo.py` permite comprobarlo manualmente con un sandbox real.
+Codex como coder corre en `workspace-write` y no puede escribir el índice de
+un worktree enlazado (`<checkout principal>/.git/worktrees/<ítem>` queda
+read-only): `git add` falla con `Read-only file system`. No se amplía el
+sandbox. En cambio, ese coder publica el pedido con `--stage` y
+`--commit-message` (`post --stage RUTA [--stage RUTA…] --commit-message TEXTO`):
+las rutas deben ser relativas al worktree, existir y estar cambiadas, sin `-A`,
+`.` ni globs, y el mensaje no puede firmar a un agente. Pantheon guarda el
+pedido en la cabecera del ítem y Elios, que corre fuera del sandbox, hace
+`git add -- <rutas>` y `git commit -m <mensaje>` en el worktree con la
+identidad git del repositorio, sin trailers de agentes. Registra el SHA
+completo en el ítem y en una nota `commit` del turno; hasta que ese SHA
+existe, el rol siguiente no se lanza, así que reviewer y QA siempre evalúan
+un commit real. Si el commit falla (conflicto, nada que commitear, un hook),
+Elios deja una alerta con el motivo y pasa el turno al humano, sin reintentar.
+Los demás agentes siguen commiteando como antes y publican `--commit`.
 Los permisos protegen contra errores, no contra un agente malicioso: todos usan
 el mismo usuario.
 
@@ -454,7 +472,7 @@ Los tokens reales de proveedor **no están medidos**: corresponden a PLAN-V03.
 |---|---|
 | `init ITEM` | Abre un ítem (`--kind plan` para un plan, `--flow`, `--plan`/`--step`) |
 | `plan PLAN --file F` | Escribe o revisa el texto de un plan |
-| `post ITEM` | Publica un turno (`--commit`, `--verdict`, `--findings`) |
+| `post ITEM` | Publica un turno (`--commit`, `--stage`/`--commit-message`, `--verdict`, `--findings`) |
 | `note ITEM` | Añade una nota sin consumir el turno |
 | `wait ITEM` | Bloquea hasta que el turno sea propio |
 | `inbox` | Bloquea hasta que cualquier ítem requiera al rol |

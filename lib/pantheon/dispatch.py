@@ -144,6 +144,8 @@ def plan(slug, item):
     if not header.get("approved"):
         raise Refused(f"{slug}/{item} is not approved: the human runs `approve {slug}/{item} --cast …` first")
     role = header.get("next", "")
+    if header.get("pending_commit"):
+        raise Refused(f"{slug}/{item} waits for the commit Pantheon owes its coder; Elios makes it first")
     if role == "human":
         raise Refused(f"{slug}/{item} waits on the human")
     cast = agents.parse_cast(header.get("cast", ""))

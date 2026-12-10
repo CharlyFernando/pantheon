@@ -9,6 +9,14 @@ existente y punta de la rama. La nota, fuera del worktree, lleva `## Qué hice`,
 `## Por qué` y `## Cómo lo probé` con comandos/resultados. Responde cada
 hallazgo por clave: corregido en SHA o motivo.
 
+Si tu sandbox no deja escribir `.git` (Codex con `workspace-write`), no
+commitees: pide el commit con `post ITEM --session ID --stage RUTA [--stage
+RUTA…] --commit-message "TEXTO" --file NOTA`. Cada ruta es relativa al
+worktree, existe y está cambiada; se nombra una por una, sin `-A`, `.` ni
+globs. El mensaje es una línea y no lleva firmas de agentes. Pantheon hace el
+commit con la identidad del repositorio y registra el SHA antes de lanzar al
+reviewer; si falla, el turno pasa al humano con una alerta.
+
 Si cambia el plan, revisa su texto con `plan PLAN --session ID --file F`
 y publica: requiere aprobación humana. Decisiones, desacuerdos tras un
 intercambio y mutaciones externas van con `--next human` y `! <comando>`.

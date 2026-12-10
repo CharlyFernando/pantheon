@@ -20,9 +20,12 @@ Each look (`Elios.tick`) goes through every repo and:
    quota or usage-limit warning (`agents.state_path`), hands that turn to the
    human without spending the retry, and checks the marked agents: at their
    release time or every `[elios] recheck_minutes`, with a one-word probe;
-7. launches the agent of an approved turn that nobody holds, unless the agent
+7. makes the commit a coder asked for instead of making it itself (its
+   sandbox may keep `.git` read-only), before any checker runs; a commit that
+   fails is told and the turn goes to the human, with no retry;
+8. launches the agent of an approved turn that nobody holds, unless the agent
    is unavailable: that turn waits, with one notice;
-8. tells the human about turns handed to them and steps that became ready.
+9. tells the human about turns handed to them and steps that became ready.
 
 Every action of Elios leaves a note with the key `alert` in the item, of the
 form "falló X porque Y; decidí Z; sigo", and a desktop notice. `pantheon
@@ -55,7 +58,7 @@ import tempfile
 import threading
 import uuid
 
-from . import agents, board, dispatch, orchestrator, permissions, plans, sessions, store
+from . import agents, board, commits, dispatch, orchestrator, permissions, plans, sessions, store
 
 ALREADY_RUNNING = 4
 STATE_UNREADABLE = 5
@@ -158,11 +161,12 @@ def attempt_of(header):
 
 
 def launchable(slug, ref, header, tried, notify_only):
-    """Whether the turn is approved, an agent's, free, and not tried yet."""
+    """Whether the turn is approved, an agent's, free, not tried yet, and its commit exists."""
     return bool(
         slug not in notify_only
         and header.get("approved")
         and header.get("next") in agents.parse_cast(header.get("cast", ""))
+        and not header.get("pending_commit")
         and not sessions.holder_alive(header)
         and tried.get(ref) != attempt_of(header)
     )
@@ -336,6 +340,9 @@ class Elios:
         for slug, name, header, _ in store.items(store.repos()):
             if header.get("holder"):
                 self.guarded(f"holder of {slug}/{name}", self.watch_holder, slug, name, header)
+        for slug, name, header, _ in store.items(store.repos()):
+            if header.get("pending_commit"):
+                self.guarded(f"commit of {slug}/{name}", self.commit_pending, slug, name)
         for slug, name, header, _ in store.items(store.repos()):
             self.guarded(f"launch of {slug}/{name}", self.launch, slug, name, header, notify_only)
         self.tell()
@@ -511,6 +518,54 @@ class Elios:
         text = f"falló {failed} porque {because}; decidí {decided}; sigo"
         self.note(slug, name, text, "alert")
         notify(title or f"{slug}/{name}: alert", body or text)
+
+    def commit_pending(self, slug, name):
+        """Make the commit a coder asked for, outside its sandbox, and record its SHA in the item.
+
+        Only runs once the turn is free: the coder posted it and no session of
+        the item is alive. Until the SHA is recorded, `launchable` keeps the
+        next role waiting, so a checker never sees a commit that does not exist.
+        """
+        header, _ = store.read(slug, name)
+        if sessions.holder_alive(header):
+            return
+        paths, message = commits.pending(header)
+        try:
+            sha = commits.make(header.get("worktree", ""), paths, message)
+        except (commits.Failed, ValueError, OSError) as e:
+            self.fail_commit(slug, name, str(e))
+            return
+        with store.locked(slug):
+            current, history = store.read(slug, name)
+            if commits.pending(current)[0] != paths:
+                return
+            current = dict(current)
+            current["commit"] = sha
+            current.pop("pending_commit", None)
+            current.pop("pending_message", None)
+            text = f"commit: {sha}\npaths: {', '.join(paths)}\nmessage: {message}"
+            current, history = board.apply_note(current, history, "elios", text, key="commit")
+            store.write(slug, name, current, history)
+
+    def fail_commit(self, slug, name, reason):
+        """Leave the reason in the item and hand the turn to the human; the request is not retried."""
+        with store.locked(slug):
+            current, history = store.read(slug, name)
+            if not current.get("pending_commit"):
+                return
+            current = dict(current)
+            current.pop("pending_commit", None)
+            current.pop("pending_message", None)
+            current.update(next="human", reason=" ".join(f"no se pudo commitear: {reason}".split())[:200], holder="")
+            store.write(slug, name, current, history)
+        self.alert(
+            slug,
+            name,
+            "el commit que pidió el coder",
+            reason,
+            "dejar el turno en tus manos, sin reintentar",
+            title=f"{slug}/{name}: commit failed",
+        )
 
     def cut_overdue(self):
         """Stop the launched attempts that run past `[sessions] max_turn_minutes`."""

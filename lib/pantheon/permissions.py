@@ -5,7 +5,8 @@ its model, gets exactly those. They protect against mistakes, not against a
 malicious agent: every agent runs as the same system user.
 
 - everyone: the Pantheon commands of their role, read-only git and reading;
-- the coder also edits, runs `git add` and `git commit`;
+- the coder also edits, runs `git add` and `git commit`; when its sandbox
+  keeps `.git` read-only it asks Pantheon for the commit instead (`post --stage`).
 - nobody pushes, runs `gh` or `glab`, or reads `.env` files.
 
 A repo adds the commands of its own checks in the config:
@@ -17,9 +18,9 @@ Claude gets them as a settings file at `<home>/agents/<session>.json`, passed
 with the `{settings}` placeholder and deleted when the session closes. Codex
 gets `workspace-write` for every role, plus Pantheon's home as its only
 explicit root. `danger-full-access` is never launched, by default or by an
-override in a template. Whether the coder can commit under that sandbox
-(Codex keeps `.git` read-only) is checked with `tests/sandbox_commit_demo.py`;
-until a person decides on its result nothing opens the sandbox.
+override in a template. A coder under `workspace-write` cannot write the index
+of a linked worktree, so it never commits: it posts the paths and the message
+and Elios, outside the sandbox, makes the commit (commits.py).
 
 The values of an approval are frozen (frozen.py): `launch_values` and
 `profile` take the frozen entry of the role, so a later config change does not

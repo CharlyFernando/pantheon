@@ -23,6 +23,7 @@ turn came from; the orchestrator gives it back to that role or to the human.
 """
 
 import datetime
+import json
 import re
 
 ROLES = ("human", "orchestrator", "planner", "coder", "reviewer", "qa")
@@ -336,13 +337,17 @@ def apply_post(
     helpers=None,
     aliases=None,
     operator="human",
+    stage=None,
+    commit_message="",
 ):
     """Return the header and history after `role` posts `text`.
 
     `wanted` is the role the poster names with --next, or None to follow the
     flow. `operator` takes the operational hand-overs: `orchestrator` in an
     item under a mandate. The post releases the item: whoever takes the next
-    turn claims it.
+    turn claims it. `stage` and `commit_message` are a coder's request that
+    Pantheon make the commit itself: it waits in the header until Elios
+    records the SHA, so no checker runs before a real commit exists.
     """
     if role not in ROLES or (wanted and wanted not in ROLES):
         raise ValueError(f"roles are {', '.join(ROLES)}")
@@ -352,8 +357,12 @@ def apply_post(
         raise ValueError("a post needs text")
     if role in CHECKERS and not verdict and wanted not in ("human", operator):
         raise ValueError(f"a {role} needs --verdict unless escalating with --next {operator}")
-    if header.get("kind") == "plan" and commit:
+    if header.get("kind") == "plan" and (commit or stage):
         raise ValueError("a plan post carries no commit")
+    if commit and stage:
+        raise ValueError("post with --commit or with --stage, not both")
+    if stage and role != "coder":
+        raise ValueError("only a coder asks Pantheon to make its commit")
     if helpers and role != "coder":
         raise ValueError("only a coder declares helpers")
     found = findings_of(",".join(findings or []))
@@ -376,7 +385,7 @@ def apply_post(
         header["resume_role"] = back
     else:
         header.pop("resume_role", None)
-    if role == "coder" and commit and commit != header.get("commit"):
+    if role == "coder" and (stage or (commit and commit != header.get("commit"))):
         for checker in CHECKERS:
             header.pop(f"{checker}_commit", None)
             header.pop(f"{checker}_verdict", None)
@@ -388,6 +397,12 @@ def apply_post(
             raise ValueError("PASSED requires APPROVED review on the current commit")
     if commit:
         header["commit"] = commit
+    if stage:
+        header["pending_commit"] = json.dumps(list(stage))
+        header["pending_message"] = commit_message
+    elif role == "coder":
+        header.pop("pending_commit", None)
+        header.pop("pending_message", None)
     if role == "coder" and model:
         header["coder_model"] = model
     if role in CHECKERS or (role == "human" and verdict):
@@ -401,6 +416,8 @@ def apply_post(
     details = [f"model: {model}"] if model else []
     if commit:
         details.append(f"commit: {commit}")
+    if stage:
+        details.append(f"pending commit: {', '.join(stage)}")
     for helper in helpers or []:
         details.append(f"helper: {helper}")
     if role in CHECKERS and verdict and header.get("commit") and not commit:
