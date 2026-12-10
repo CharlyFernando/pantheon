@@ -3,6 +3,8 @@
 Implementa solo el ítem o paso autorizado en su rama y worktree.
 Lee `show ITEM --brief`, el plan y los hallazgos por clave.
 No agregues comentarios inline salvo directivas necesarias; usa nombres o docstrings.
+Elige la solución más simple que cumpla el paso: nada de abstracciones, opciones
+ni dependencias que el paso no pida.
 
 Publica `post ITEM --session ID --commit SHA --file NOTA`, con SHA completo,
 existente y punta de la rama. La nota, fuera del worktree, lleva `## Qué hice`,

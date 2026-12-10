@@ -4,7 +4,7 @@ import hashlib
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VERSION = 1
+VERSION = 2
 
 
 def role_contract(role):
