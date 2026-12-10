@@ -82,7 +82,9 @@ class Launch(Env):
             self.assertEqual(command[command.index("--settings") + 1], "/s.json")
         self.assertEqual(permissions.NO_ATTRIBUTION, {"commit": "", "pr": "", "sessionUrl": False})
         command = agents.argv(agents.BUILTIN["codex"]["launch"], "go", "u1", "")
-        self.assertEqual(command, ["codex", "exec", "--json", "-c", 'commit_attribution=""', "go"])
+        self.assertEqual(command, ["codex", "exec", "--json", "go"])
+        for mode in ("launch", "resume"):
+            self.assertNotIn("commit_attribution", " ".join(agents.BUILTIN["codex"][mode]))
 
     def test_the_prompt_states_the_rule(self):
         for resumed in (False, True):

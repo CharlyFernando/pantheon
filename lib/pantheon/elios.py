@@ -669,12 +669,34 @@ class Elios:
         if answered:
             return self.recover(agent, "respondió a la prueba mínima")
         warning = agents.detect_billing(agent, output)
-        agents.update_unavailable(
-            agent,
-            checked=agents.stamp(),
-            until=warning[1] if warning else "",
-            cause=warning[0] if warning else entry.get("cause", ""),
-        )
+        if warning:
+            agents.update_unavailable(
+                agent, checked=agents.stamp(), until=warning[1], cause=warning[0], probe_error=""
+            )
+            return
+        broken = agents.failure_excerpt(output)
+        cause = "el lanzamiento falla y no es saldo ni cuota" if broken else entry.get("cause", "")
+        agents.update_unavailable(agent, checked=agents.stamp(), until="", cause=cause, probe_error=broken)
+        if broken and broken != entry.get("probe_error"):
+            self.probe_broken(agent, broken)
+
+    def probe_broken(self, agent, error):
+        """Tell, once per distinct error, that `agent` fails for a reason that is not balance or quota."""
+        body = f"{agent} no arranca y no es saldo ni cuota: {error}. Revisá [agents.{agent}]."
+        notify(f"agent {agent} is broken", body)
+        for ref, key in list(self.state["waiting"].items()):
+            if not key.endswith(f"|{agent}"):
+                continue
+            slug, _, name = ref.partition("/")
+            self.alert(
+                slug,
+                name,
+                f"lanzar con {agent}",
+                f"el lanzamiento está roto y no es saldo ni cuota: {error}",
+                "avisarte una sola vez por cada error y seguir esperando; revisá la definición del agente",
+                title=f"{ref}: {agent} is broken",
+                body=body,
+            )
 
     def probe(self, agent, entry):
         """Launch the agent once with a one-word prompt, in an empty directory, with no tools."""
@@ -683,6 +705,7 @@ class Elios:
         agents.check_template(template, f"[agents.{agent}] launch")
         harness = str(uuid.uuid4()) if any("{session}" in part for part in template) else ""
         with tempfile.TemporaryDirectory(prefix="pantheon-probe-") as scratch:
+            self.probe_repo(scratch)
             values = {"sandbox": "read-only", "board": "", "writable": "", "settings": ""}
             if any("{settings}" in part for part in template):
                 values["settings"] = os.path.join(scratch, "settings.json")
@@ -720,6 +743,18 @@ class Elios:
                 return False, "timeout"
             sessions.stop_group(process.pid, grace=2.0)
             return process.returncode == 0 and not agents.detect_billing(agent, output), output
+
+    def probe_repo(self, scratch):
+        """`scratch` as a git repo: an agent that refuses to start outside one still answers the probe."""
+        try:
+            subprocess.run(
+                ["git", "init", "-q", scratch],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=PROBE_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"could not init the probe directory {scratch}: {e}")
 
     def recover(self, agent, why):
         agents.clear_unavailable(agent)

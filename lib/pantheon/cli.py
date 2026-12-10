@@ -1128,6 +1128,21 @@ def cmd_status(args):
     return 0
 
 
+def cmd_usage(args):
+    """Tokens and estimated cost per item, plan, role, agent:model and UTC day."""
+    slugs = scope(args)
+    plan = None
+    if getattr(args, "plan", None):
+        slug, name = resolve(args.plan, args.repo)
+        slugs, plan = [slug], name
+    model = usage.report(slugs, plan=plan)
+    if getattr(args, "json", False):
+        emit_json(model)
+        return 0
+    print("\n".join(usage.render(model)))
+    return 0
+
+
 def mandate_action(args, action):
     """Run one action of the mandate on an item: the orchestrator's session, the lock, and its alert."""
     slug, item = resolve(args.item, args.repo)
@@ -1479,6 +1494,15 @@ def parser():
     status = commands.add_parser("status", parents=[common], help="a plan's dashboard: steps, cast, rounds, verdicts, alerts, tokens")
     status.add_argument("plan")
     status.set_defaults(run=cmd_status)
+
+    spending = commands.add_parser(
+        "usage", parents=[common],
+        help="tokens and estimated cost per item, plan, role, agent:model and UTC day, with prices from [prices]",
+    )
+    spending.add_argument("plan", nargs="?", help="one plan's items; default: every item in scope")
+    spending.add_argument("--all", action="store_true", help="every repo")
+    spending.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
+    spending.set_defaults(run=cmd_usage)
 
     mandate = argparse.ArgumentParser(add_help=False)
     mandate.add_argument("item")
