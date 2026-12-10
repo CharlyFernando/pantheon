@@ -380,19 +380,18 @@ def release_time(text, now=None):
         hour = clock_hour(int(dated.group(4)), minute, (dated.group(6) or "").lower())
         if hour is not None:
             try:
-                return stamp(
-                    now.astimezone().replace(
-                        year=int(dated.group(3)),
-                        month=MONTHS.index(dated.group(1).lower()[:3]) + 1,
-                        day=int(dated.group(2)),
-                        hour=hour,
-                        minute=minute,
-                        second=0,
-                        microsecond=0,
-                    )
+                local = now.astimezone().replace(
+                    year=int(dated.group(3)),
+                    month=MONTHS.index(dated.group(1).lower()[:3]) + 1,
+                    day=int(dated.group(2)),
+                    hour=hour,
+                    minute=minute,
+                    second=0,
+                    microsecond=0,
                 )
             except ValueError:
                 return ""
+            return stamp(local.astimezone(datetime.timezone.utc))
     clock = re.search(r"(?:try again|retry|resets?|available again)(?: at)? (\d{1,2})(?::(\d{2}))?\s*([ap]m)?\b", text, re.I)
     if clock:
         minute = int(clock.group(2) or 0)

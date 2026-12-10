@@ -705,6 +705,7 @@ class Elios:
         agents.check_template(template, f"[agents.{agent}] launch")
         harness = str(uuid.uuid4()) if any("{session}" in part for part in template) else ""
         with tempfile.TemporaryDirectory(prefix="pantheon-probe-") as scratch:
+            self.probe_repo(scratch)
             values = {"sandbox": "read-only", "board": "", "writable": "", "settings": ""}
             if any("{settings}" in part for part in template):
                 values["settings"] = os.path.join(scratch, "settings.json")
@@ -742,6 +743,18 @@ class Elios:
                 return False, "timeout"
             sessions.stop_group(process.pid, grace=2.0)
             return process.returncode == 0 and not agents.detect_billing(agent, output), output
+
+    def probe_repo(self, scratch):
+        """`scratch` as a git repo: an agent that refuses to start outside one still answers the probe."""
+        try:
+            subprocess.run(
+                ["git", "init", "-q", scratch],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=PROBE_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"could not init the probe directory {scratch}: {e}")
 
     def recover(self, agent, why):
         agents.clear_unavailable(agent)

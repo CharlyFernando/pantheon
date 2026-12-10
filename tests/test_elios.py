@@ -89,6 +89,9 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
 
 [agents.busted]
 launch = [{python}, "{self.tmp.name}/busted.py", "{self.tmp.name}/busted.flag", "{self.tmp.name}/busted.count", "{{prompt}}"]
+
+[agents.picky]
+launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('.git') else 1)"]
 """
             )
         for script, text in (("flaky.py", FLAKY), ("busted.py", BUSTED)):
@@ -760,6 +763,13 @@ launch = [{python}, "{self.tmp.name}/busted.py", "{self.tmp.name}/busted.flag", 
         self.assertNotIn("busted", agents.unavailable(), "it answers and is available again")
         self.assertIn("busted is available", " ".join(self.told()))
 
+    def test_the_probe_runs_inside_a_git_repo_so_an_agent_that_needs_one_answers(self):
+        long_ago = sessions.utcnow() - datetime.timedelta(hours=1)
+        agents.mark_unavailable("picky", "Insufficient balance", "", "m1", now=long_ago)
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertNotIn("picky", agents.unavailable(), "the probe directory is a repo, so the agent starts")
+
     def test_the_release_time_of_a_warning_is_read_and_waited_for(self):
         now = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
         self.assertEqual(agents.release_time("Claude AI usage limit reached|1796299200", now), "2026-12-03T12:00:00Z")
@@ -767,14 +777,15 @@ launch = [{python}, "{self.tmp.name}/busted.py", "{self.tmp.name}/busted.flag", 
         self.assertEqual(agents.release_time("resets 2026-12-04T01:30:00Z", now), "2026-12-04T01:30:00Z")
         self.assertEqual(agents.release_time("nothing here", now), "")
         local = now.astimezone()
+        utc = datetime.timezone.utc
         self.assertEqual(
             agents.release_time("You've hit your usage limit. try again at Dec 10th, 2026 9:10 AM", now),
-            agents.stamp(local.replace(year=2026, month=12, day=10, hour=9, minute=10, second=0, microsecond=0)),
+            agents.stamp(local.replace(year=2026, month=12, day=10, hour=9, minute=10, second=0, microsecond=0).astimezone(utc)),
             "the dated warning is read in the local time, like the clock-only one",
         )
         self.assertEqual(
             agents.release_time("try again at Dec 10th, 2026 9:10 PM", now),
-            agents.stamp(local.replace(year=2026, month=12, day=10, hour=21, minute=10, second=0, microsecond=0)),
+            agents.stamp(local.replace(year=2026, month=12, day=10, hour=21, minute=10, second=0, microsecond=0).astimezone(utc)),
         )
         entry = {"since": "2026-12-03T10:00:00Z", "until": "2026-12-03T14:00:00Z", "checked": "2026-12-03T10:00:00Z"}
         self.assertFalse(agents.probe_due(entry, 30, now))
@@ -782,6 +793,29 @@ launch = [{python}, "{self.tmp.name}/busted.py", "{self.tmp.name}/busted.flag", 
         open_ended = {"since": "2026-12-03T10:00:00Z", "until": "", "checked": "2026-12-03T11:45:00Z"}
         self.assertFalse(agents.probe_due(open_ended, 30, now))
         self.assertTrue(agents.probe_due(open_ended, 30, now + datetime.timedelta(minutes=20)))
+
+    def test_the_dated_release_time_is_local_and_stamped_in_utc(self):
+        now = datetime.datetime(2026, 12, 3, 18, 0, tzinfo=datetime.timezone.utc)
+        saved = os.environ.get("TZ")
+        os.environ["TZ"] = "<-06>6"
+        time.tzset()
+        try:
+            self.assertEqual(
+                agents.release_time("try again at Dec 10th, 2026 9:10 AM.", now),
+                "2026-12-10T15:10:00Z",
+                "9:10 at -06:00 is 15:10 UTC, not 9:10 UTC",
+            )
+            self.assertEqual(
+                agents.release_time("try again at Dec 10th, 2026 9:10 PM.", now),
+                "2026-12-11T03:10:00Z",
+            )
+            self.assertEqual(agents.release_time("try again at 3:30 PM", now), "2026-12-03T21:30:00Z")
+        finally:
+            if saved is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = saved
+            time.tzset()
 
     def test_every_agent_has_its_billing_warnings_and_ordinary_failures_are_not_billing(self):
         samples = {
