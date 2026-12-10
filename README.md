@@ -116,6 +116,10 @@ pantheon init TASK-42 --title "Corregir el refresco de sesión"
 pantheon join TASK-42 --role coder --agent claude --model claude-opus-5-5
 pantheon post TASK-42 --session s-1a2b3c --commit <sha-completo> --file /tmp/coder-nota.md
 
+# Si su sandbox no deja escribir `.git` (Codex con `workspace-write`), pide el
+# commit y lo hace Pantheon: nombra cada archivo y da el mensaje.
+pantheon post TASK-42 --session s-1a2b3c --stage src/sesion.py --commit-message "fix: corregir el refresco" --file /tmp/coder-nota.md
+
 # El reviewer, con otro modelo, revisa el diff.
 pantheon join TASK-42 --role reviewer --agent gentle --model deepseek-v4-pro
 pantheon post TASK-42 --session s-4d5e6f --verdict APPROVED --file /tmp/review-nota.md
@@ -143,6 +147,7 @@ historial de turnos que solo crece.
 | `turn`, `next`, `round`, `max_rounds` | Turno actual, rol que debe actuar y rondas de revisión |
 | `holder` | Sesión que trabaja el ítem en este momento |
 | `branch`, `worktree`, `commit` | Ubicación del código y commit bajo revisión |
+| `pending_commit`, `pending_message` | Commit pedido por un coder que no puede escribirlo: rutas y mensaje, hasta que Elios lo hace y registra el SHA |
 | `coder_model` | Último modelo coder; la revisión cruzada considera también todos sus posts y ayudantes |
 | `cast`, `approved`, `approval` | Reparto, aprobación y su identidad única para dispatch |
 | `reviewer_commit`, `qa_commit` | SHA evaluado por reviewer y QA; ambos deben coincidir con el commit actual |
@@ -279,10 +284,53 @@ sea cual sea el agente que juegue el rol: todos pueden correr los comandos de
 Pantheon de su rol, git de lectura y leer; el coder además edita, `git add` y
 `git commit`; nadie hace push, usa `gh` o `glab` ni lee `.env`. Para Claude se
 escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
-cerrar la sesión. Para Codex el coder corre en `danger-full-access` (con
-`workspace-write` no podría escribir `.git`) y los demás roles en
-`workspace-write` con el home de Pantheon (boards y sesiones). Los permisos protegen
-contra errores, no contra un agente malicioso: todos usan el mismo usuario.
+cerrar la sesión. Para Codex todos los roles corren en `workspace-write`, con
+el worktree y el home de Pantheon (boards y sesiones) como únicas raíces
+escribibles; `danger-full-access` (o `--yolo`, `--dangerously-bypass…`) se
+rechaza por defecto y como override de una plantilla.
+
+Codex como coder corre en `workspace-write` y no puede escribir el índice de
+un worktree enlazado (`<checkout principal>/.git/worktrees/<ítem>` queda
+read-only): `git add` falla con `Read-only file system`. No se amplía el
+sandbox. En cambio, ese coder publica el pedido con `--stage` y
+`--commit-message` (`post --stage RUTA [--stage RUTA…] --commit-message TEXTO`):
+las rutas deben ser relativas al worktree y estar cambiadas (un archivo borrado
+también se nombra: el commit lo elimina), sin `-A`, `.` ni globs, y el mensaje
+no puede firmar a un agente. Pantheon guarda el
+pedido en la cabecera del ítem y Elios, que corre fuera del sandbox, hace
+`git add -- <rutas>` y `git commit -m <mensaje>` en el worktree con la
+identidad git del repositorio, sin trailers de agentes. Registra el SHA
+completo en el ítem y en una nota `commit` del turno; hasta que ese SHA
+existe, el rol siguiente no se lanza, así que reviewer y QA siempre evalúan
+un commit real. Si el commit falla (conflicto, nada que commitear, un hook),
+Elios deja una alerta con el motivo y pasa el turno al humano, sin reintentar.
+Los demás agentes siguen commiteando como antes y publican `--commit`.
+Los permisos protegen contra errores, no contra un agente malicioso: todos usan
+el mismo usuario.
+
+### Configuración congelada por aprobación
+
+`approve` resuelve, para cada rol del reparto, la definición del agente
+(`[agents.<n>]` y encima `[repos.<repo>.agents.<n>]`), modelo, plantillas
+`launch`/`resume`, `effort`/`profile` si se configuran, sandbox, raíces
+escribibles, reglas de `[permissions.<repo>]` y `CODEX_HOME`, y la guarda en
+`<boards>/<repo>/<ítem>.spec.<hash16>.json`; la cabecera lleva `spec: 1:<sha256>`
+y la nota de aprobación `Spec: …` (con qué cambió si reemplaza a otra).
+`dispatch`, Elios, el lanzamiento y la reanudación usan solo esa copia para
+plantilla, `effort`/`profile` (rellenan `{effort}` y `{profile}` de la plantilla),
+permisos y entorno: cambiar la config después no los toca. Siguen siendo vivos
+`enabled = false` (interruptor humano), el estado de agentes no disponibles y la
+sonda de disponibilidad de Elios. `escalate` conserva las entradas congeladas de los
+roles que no cambian y solo resuelve de nuevo el rol cuyo agente o modelo cambia.
+`usage` busca las transcripciones de Codex en el `CODEX_HOME` guardado en la sesión
+(vacío = el del harness); solo las sesiones anteriores a este cambio, sin ese campo,
+consultan la config viva.
+Una nueva aprobación vuelve a resolver; un ítem
+aprobado antes de este cambio (sin `spec`) se rechaza hasta aprobarlo de nuevo.
+Config o snapshot inválidos (hash distinto, archivo ausente, sandbox o raíces
+fuera de la política, reparto que no coincide) fallan antes de lanzar. No se
+copian secretos: una plantilla con claves o tokens se rechaza y del entorno solo
+se guarda `CODEX_HOME`.
 
 Cada agente corre en su propio grupo de procesos con stdin cerrado. Al salir
 el proceso la sesión queda `finished` (posteó) o `died`. Un reintento del
@@ -314,8 +362,15 @@ Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
   herramientas) a la hora de liberación o cada `[elios] recheck_minutes` (30),
   y también lo reactiva si otra sesión suya termina bien. Los patrones están
   en `agents.py`, con mensajes documentados y no capturados de una cuenta real.
-- Cada acción deja una nota `alert` («falló X porque Y; decidí Z; sigo») y un
-  aviso de escritorio; `pantheon alerts` las lista.
+- Si la prueba falla por algo que no es saldo ni cuota (un flag inválido, un
+  error de configuración), guarda las últimas líneas en `probe_error` y avisa
+  una sola vez por cada error distinto, diciendo que el lanzamiento está roto;
+  no repite el aviso en cada rechequeo.
+- Como máximo `[elios] max_launches_per_agent` intentos de un agente pueden
+  estar vivos a la vez (por defecto 2); los demás esperan por orden de llegada.
+  Las esperas obsoletas se eliminan al cambiar el turno o revocar la aprobación.
+- Cada acción deja una nota `alert` y un aviso de escritorio; `pantheon alerts`
+  las lista y `pantheon alerts --failures` muestra solo los fallos.
 - Avisa cuando un turno pasa al humano, cuando un agente debe unirse
   manualmente (y, en `notify_only`, cuando le toca a un agente) y cuando un
   paso de un plan aprobado queda listo. Al arrancar no avisa de lo ya pendiente.
@@ -375,10 +430,12 @@ comparable.
 
 `rounds` usa la ronda del ítem (`round`) y `retries` cuenta los intentos
 repetidos de un mismo rol dentro del ítem, no los reintentos de Elios ni
-las rondas de revisión. `abandoned` es un ítem con veredicto
-`NEEDS_DECISION`: su gasto se incluye en la cohorte y se separa en
-`unsuccessful_spend`, y vuelve a `open` si el humano lo reanuda, así que
-no es un cierre definitivo. `groups[].attempts` cuenta el intento una vez
+las rondas de revisión. Un ítem está cerrado solo cuando el flujo lo dejó
+en `next: human`: `passed` con `PASSED`, `failed` con `FAILED` y
+`abandoned` con `NEEDS_DECISION`. Con cualquier otro `next` el ítem es
+`open`, tenga el veredicto que tenga, así que el gasto de un ítem que el
+humano reanudó no se separa en `unsuccessful_spend` ni forma cohorte.
+`groups[].attempts` cuenta el intento una vez
 en cada grupo `agent:model`: un intento con `by_model` de dos modelos
 aparece en dos grupos, mientras `items[].attempts` lo cuenta una sola vez.
 Un `cost` es
@@ -413,13 +470,26 @@ y `ceil(caracteres/4)`, por separado para lanzamiento, brief y contrato;
 Es el primer turno, sin commit todavía: no incluye un `git show --stat`.
 Los tokens reales de proveedor **no están medidos**: corresponden a PLAN-V03.
 
+Los lanzamientos nuevos incorporan el contrato íntegro en un prefijo UTF-8
+congelado por aprobación; cada intento guarda su versión, SHA-256 y tamaño
+del prompt en bytes. El resto del prompt contiene los datos del turno y, para
+un paso, el contexto breve de su plan. Una conversación solo se reanuda con
+el mismo hash de prefijo. Al renovar los contratos se incrementa la versión
+en `contracts.py` y una aprobación nueva congela el texto actualizado. Los
+snapshots anteriores que no contienen prefijo necesitan una nueva aprobación.
+El template integrado de gentle no carga la skill redundante; otros templates
+aprobados y las instrucciones superiores del harness pueden seguir cargándola.
+El informe local incluye bytes, estimaciones y tasa de lecturas de caché `null`:
+no sustituye una comparación real con el mismo trabajo y modelo del paso 1.
+Un prefijo idéntico no garantiza un acierto de caché del proveedor.
+
 ## Referencia de comandos
 
 | Comando | Descripción |
 |---|---|
 | `init ITEM` | Abre un ítem (`--kind plan` para un plan, `--flow`, `--plan`/`--step`) |
 | `plan PLAN --file F` | Escribe o revisa el texto de un plan |
-| `post ITEM` | Publica un turno (`--commit`, `--verdict`, `--findings`) |
+| `post ITEM` | Publica un turno (`--commit`, `--stage`/`--commit-message`, `--verdict`, `--findings`) |
 | `note ITEM` | Añade una nota sin consumir el turno |
 | `wait ITEM` | Bloquea hasta que el turno sea propio |
 | `inbox` | Bloquea hasta que cualquier ítem requiera al rol |
@@ -502,6 +572,8 @@ allow = ["Bash(make test *)"]
 interval_seconds = 5
 # Cada cuántos minutos se prueba un agente sin saldo cuyo aviso no dio hora de liberación.
 recheck_minutes = 30
+# Máximo de intentos vivos por agente; los demás esperan su turno.
+max_launches_per_agent = 2
 # Comando de aviso. Marcadores: {title} {body}. Una lista vacía lo desactiva.
 notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]
 # Repositorios en los que Elios vigila y avisa, pero no lanza agentes.
@@ -548,6 +620,7 @@ Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
   los commits de un agente que tengan firmas conocidas.
 - **Esperar sin polling.** En una sesión interactiva `wait` e `inbox`
   corren en segundo plano; un agente lanzado publica y termina.
+  Si la sesión hace reviewer/QA en varios ítems, ejecuta `inbox --agent <su agente> --all` en segundo plano.
 
 ## Estructura del proyecto
 

@@ -29,6 +29,14 @@ if os.path.exists(sys.argv[1]):
     raise SystemExit(1)
 print("ok")
 """
+BUSTED = """import os, sys
+with open(sys.argv[2], "a", encoding="utf-8") as count:
+    count.write("run\\n")
+if os.path.exists(sys.argv[1]):
+    print("Error: unknown configuration field commit_attribution for -c/--config")
+    raise SystemExit(1)
+print("ok")
+"""
 NOTIFY = os.path.join(HERE, "fake_notify.py")
 CAST = ("--cast", "coder=fake:m1", "--cast", "reviewer=fake:m2", "--cast", "qa=fake:m3")
 
@@ -78,10 +86,17 @@ launch = [{python}, "-c", "print('You exceeded your current quota, please check 
 
 [agents.flaky]
 launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{self.tmp.name}/flaky.count", "{{prompt}}"]
+
+[agents.busted]
+launch = [{python}, "{self.tmp.name}/busted.py", "{self.tmp.name}/busted.flag", "{self.tmp.name}/busted.count", "{{prompt}}"]
+
+[agents.picky]
+launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('.git') else 1)"]
 """
             )
-        with open(os.path.join(self.tmp.name, "flaky.py"), "w", encoding="utf-8") as target:
-            target.write(FLAKY)
+        for script, text in (("flaky.py", FLAKY), ("busted.py", BUSTED)):
+            with open(os.path.join(self.tmp.name, script), "w", encoding="utf-8") as target:
+                target.write(text)
         self.elios_config()
         self.opened(self.alpha, "A-1", "--new-worktree")
         self.addCleanup(self.stop_agents)
@@ -458,7 +473,8 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.wait_children()
         notes = self.notes("alert")
         self.assertEqual(len(notes), 1)
-        self.assertRegex(notes[0][2], r"^falló esperar el turno de coder porque .*; decidí lanzar al agente: .*; sigo$")
+        self.assertRegex(notes[0][2], r"^lancé a coder con fake en el turno \d+$")
+        self.assertNotIn("lancé a coder", self.ok(self.alpha, "alerts", "--failures"))
         self.assertIn("launched coder", self.told()[0])
         watcher.tick()
         for _ in range(3):
@@ -526,6 +542,27 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertIn("join alpha/A-1 --role coder --agent ide --model gemini-3", told[0])
         self.assertIn("could not start ghost", told[1])
         self.assertEqual(self.header("A-2")["holder"], "")
+
+    def test_manual_turn_is_a_notice_once_per_turn(self):
+        self.approve("ide:gemini-3")
+        watcher = elios.Elios()
+        watcher.tick()
+        watcher.tick()
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("alpha/A-1: le toca a coder (ide)", self.told()[0])
+        self.assertIn("join alpha/A-1 --role coder --agent ide --model gemini-3", self.told()[0])
+        self.assertNotIn("falló", self.notes("alert")[0][2])
+        self.assertIn("le toca a coder (ide)", self.ok(self.alpha, "alerts"))
+        header, history = store.read("alpha", "A-1")
+        header["approval"] = "new-approval"
+        store.write("alpha", "A-1", header, history)
+        elios.Elios().tick()
+        self.assertEqual(len(self.told()), 1)
+        header, history = store.read("alpha", "A-1")
+        header["turn"] = "1"
+        store.write("alpha", "A-1", header, history)
+        watcher.tick()
+        self.assertEqual(len(self.told()), 2)
 
     def test_a_busy_item_is_tried_again(self):
         self.approve()
@@ -694,6 +731,10 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         watcher.tick()
         self.assertEqual(probes(), 1)
         self.assertIn("flaky", agents.unavailable())
+        entry = agents.unavailable()["flaky"]
+        self.assertIn("Insufficient balance", entry["cause"], "the quota cause is kept")
+        self.assertEqual(entry["until"], "", "the warning named no release time")
+        self.assertFalse(entry.get("probe_error"), "a quota warning is not a broken launch")
         watcher.tick()
         self.assertEqual(probes(), 1, "the next probe waits for the recheck interval")
         self.assertEqual(sessions.every(), [])
@@ -706,18 +747,97 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertNotIn("flaky", agents.unavailable())
         self.assertEqual(len(sessions.every()), 1)
 
+    def test_a_launch_that_fails_for_another_reason_is_told_once_per_error(self):
+        flag = os.path.join(self.tmp.name, "busted.flag")
+        with open(flag, "w", encoding="utf-8"):
+            pass
+        self.approve("busted:m1")
+        long_ago = sessions.utcnow() - datetime.timedelta(hours=1)
+        agents.mark_unavailable("busted", "Insufficient balance", "", "m1", now=long_ago)
+        watcher = elios.Elios()
+        watcher.tick()
+        entry = agents.unavailable()["busted"]
+        self.assertIn("unknown configuration field commit_attribution", entry["probe_error"])
+        self.assertEqual(entry["until"], "", "a broken launch names no release time")
+        self.assertIn("no es saldo ni cuota", entry["cause"])
+        broken = [line for line in self.told() if line.startswith("agent busted is broken")]
+        self.assertEqual(len(broken), 1, "the broken launch is told once")
+        self.assertIn("no es saldo ni cuota", broken[0])
+        self.assertEqual(len(self.notes("alert")), 1, "the wait on A-1, not the broken launch")
+
+        agents.update_unavailable("busted", checked=agents.stamp(long_ago))
+        watcher.tick()
+        told = [line for line in self.told() if line.startswith("agent busted is broken")]
+        self.assertEqual(len(told), 1, "the same error is not told again")
+        self.assertEqual(len(self.notes("alert")), 1)
+
+        agents.update_unavailable("busted", checked=agents.stamp(long_ago), probe_error="otro error")
+        watcher.tick()
+        told = [line for line in self.told() if line.startswith("agent busted is broken")]
+        self.assertEqual(len(told), 2, "a distinct error is told")
+        self.assertEqual(len(self.notes("alert")), 2)
+        self.assertIn("no es saldo ni cuota", " ".join(told))
+
+        os.remove(flag)
+        agents.update_unavailable("busted", checked=agents.stamp(long_ago))
+        watcher.tick()
+        self.wait_children()
+        self.assertNotIn("busted", agents.unavailable(), "it answers and is available again")
+        self.assertIn("busted is available", " ".join(self.told()))
+
+    def test_the_probe_runs_inside_a_git_repo_so_an_agent_that_needs_one_answers(self):
+        long_ago = sessions.utcnow() - datetime.timedelta(hours=1)
+        agents.mark_unavailable("picky", "Insufficient balance", "", "m1", now=long_ago)
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertNotIn("picky", agents.unavailable(), "the probe directory is a repo, so the agent starts")
+
     def test_the_release_time_of_a_warning_is_read_and_waited_for(self):
         now = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
         self.assertEqual(agents.release_time("Claude AI usage limit reached|1796299200", now), "2026-12-03T12:00:00Z")
         self.assertEqual(agents.release_time("quota hit, try again in 2 hours", now), "2026-12-03T14:00:00Z")
         self.assertEqual(agents.release_time("resets 2026-12-04T01:30:00Z", now), "2026-12-04T01:30:00Z")
         self.assertEqual(agents.release_time("nothing here", now), "")
+        local = now.astimezone()
+        utc = datetime.timezone.utc
+        self.assertEqual(
+            agents.release_time("You've hit your usage limit. try again at Dec 10th, 2026 9:10 AM", now),
+            agents.stamp(local.replace(year=2026, month=12, day=10, hour=9, minute=10, second=0, microsecond=0).astimezone(utc)),
+            "the dated warning is read in the local time, like the clock-only one",
+        )
+        self.assertEqual(
+            agents.release_time("try again at Dec 10th, 2026 9:10 PM", now),
+            agents.stamp(local.replace(year=2026, month=12, day=10, hour=21, minute=10, second=0, microsecond=0).astimezone(utc)),
+        )
         entry = {"since": "2026-12-03T10:00:00Z", "until": "2026-12-03T14:00:00Z", "checked": "2026-12-03T10:00:00Z"}
         self.assertFalse(agents.probe_due(entry, 30, now))
         self.assertTrue(agents.probe_due(entry, 30, now + datetime.timedelta(hours=3)))
         open_ended = {"since": "2026-12-03T10:00:00Z", "until": "", "checked": "2026-12-03T11:45:00Z"}
         self.assertFalse(agents.probe_due(open_ended, 30, now))
         self.assertTrue(agents.probe_due(open_ended, 30, now + datetime.timedelta(minutes=20)))
+
+    def test_the_dated_release_time_is_local_and_stamped_in_utc(self):
+        now = datetime.datetime(2026, 12, 3, 18, 0, tzinfo=datetime.timezone.utc)
+        saved = os.environ.get("TZ")
+        os.environ["TZ"] = "<-06>6"
+        time.tzset()
+        try:
+            self.assertEqual(
+                agents.release_time("try again at Dec 10th, 2026 9:10 AM.", now),
+                "2026-12-10T15:10:00Z",
+                "9:10 at -06:00 is 15:10 UTC, not 9:10 UTC",
+            )
+            self.assertEqual(
+                agents.release_time("try again at Dec 10th, 2026 9:10 PM.", now),
+                "2026-12-11T03:10:00Z",
+            )
+            self.assertEqual(agents.release_time("try again at 3:30 PM", now), "2026-12-03T21:30:00Z")
+        finally:
+            if saved is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = saved
+            time.tzset()
 
     def test_every_agent_has_its_billing_warnings_and_ordinary_failures_are_not_billing(self):
         samples = {
@@ -732,6 +852,77 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
             self.assertTrue(found, agent)
             self.assertEqual(found[0], line)
         self.assertIsNone(agents.detect_billing("claude", "Traceback: KeyError 'x'\nconnection reset"))
+
+    def test_claude_stream_quota_is_unavailable_without_retry(self):
+        event = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1796679600}}
+        for status in ("allowed", "allowed_warning"):
+            self.assertIsNone(agents.detect_billing("claude", json.dumps({**event, "rate_limit_info": {"status": status}})))
+        script = "print(" + repr(json.dumps(event)) + "); raise SystemExit(1)"
+        script = script.replace("{", "{{").replace("}", "}}")
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write(f'\n[agents.claude]\nlaunch = [{json.dumps(sys.executable)}, "-I", "-c", {json.dumps(script)}]\n')
+        self.approve("claude:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        watcher.tick()
+        self.assertEqual(agents.unavailable()["claude"]["until"], "2026-12-07T21:40:00Z")
+        self.assertEqual(watcher.state["retried"], {})
+        self.assertEqual(len(sessions.every()), 1)
+
+    def test_stale_waiting_is_removed_for_human_and_revoked_turns(self):
+        self.opened(self.alpha, "A-2", "--new-worktree")
+        self.approve(item="A-1")
+        self.approve(item="A-2")
+        agents.mark_unavailable("fake", "quota", "", "m1")
+        agents.update_unavailable("fake", checked=agents.stamp())
+        watcher = elios.Elios()
+        watcher.tick()
+        for item in ("A-1", "A-2"):
+            header, history = store.read("alpha", item)
+            store.write("alpha", item, {**header, **({"next": "human"} if item == "A-1" else {"approved": ""})}, history)
+        watcher.tick()
+        self.assertEqual(watcher.state["waiting"], {})
+
+    def test_launch_cap_drains_waiting_in_order(self):
+        for item in ("A-2", "A-3"):
+            self.opened(self.alpha, item, "--new-worktree")
+        for item in ("A-1", "A-2", "A-3"):
+            self.approve("slow:m1", item=item)
+        watcher = elios.Elios()
+        watcher.tick()
+        self.assertEqual({r["item"] for r in sessions.every()}, {"A-1", "A-2"})
+        self.assertEqual(sum(sessions.running(r) for r in sessions.every()), 2)
+        first = next(r for r in sessions.every() if r["item"] == "A-1")
+        header, history = store.read("alpha", "A-1")
+        store.write("alpha", "A-1", {**header, "next": "human", "holder": ""}, history)
+        sessions.stop_group(first["pid"], grace=0.2)
+        watcher.tick()
+        self.assertEqual(len(sessions.every()), 3)
+        self.assertEqual({r["item"] for r in sessions.every()}, {"A-1", "A-2", "A-3"})
+
+    def test_alerts_failures_filters_neutral_launches_in_json(self):
+        self.approve("crash:m1")
+        watcher = elios.Elios()
+        watcher.tick()
+        self.wait_children()
+        watcher.tick()
+        result = json.loads(self.ok(self.alpha, "alerts", "--failures", "--json"))
+        self.assertTrue(result["alerts"])
+        self.assertTrue(all(row["text"].startswith("falló ") for row in result["alerts"]))
+
+    def test_recovery_does_not_announce_revoked_turns(self):
+        self.approve()
+        agents.mark_unavailable("fake", "quota", "", "m1")
+        agents.update_unavailable("fake", checked=agents.stamp())
+        watcher = elios.Elios()
+        watcher.tick()
+        header, history = store.read("alpha", "A-1")
+        store.write("alpha", "A-1", {**header, "approved": ""}, history)
+        good = sessions.create("fake", "reviewer", repo="alpha", item="A-9", mode="headless")
+        sessions.save({**good, "state": "finished", "ended": sessions.stamp(sessions.utcnow() + datetime.timedelta(seconds=1))})
+        watcher.tick()
+        self.assertFalse(any("relanz" in note[2] for note in self.notes("alert")))
 
     def test_a_tick_closes_the_session_and_captures_the_tokens_without_anyone_reading_it(self):
         fixture = os.path.join(HERE, "fixtures", "usage", "codex-first.jsonl")

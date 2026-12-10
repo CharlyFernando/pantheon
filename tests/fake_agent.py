@@ -49,12 +49,21 @@ def main():
         sys.exit(0)
     command = [sys.executable, "-I", SCRIPT, "post", item]
     if role == "coder":
-        subprocess.run(
-            ("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", f"round {runs}"),
-            check=True, capture_output=True,
-        )
-        commit = subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip()
-        command += ["--commit", commit, "-m", f"round {runs}"]
+        staged = [path for path in os.environ.get("FAKE_STAGE", "").split(",") if path]
+        if staged:
+            for path in staged:
+                with open(path, "w", encoding="utf-8") as target:
+                    target.write(f"round {runs}\n")
+            command += ["--commit-message", f"round {runs}", "-m", f"round {runs}"]
+            for path in staged:
+                command += ["--stage", path]
+        else:
+            subprocess.run(
+                ("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", f"round {runs}"),
+                check=True, capture_output=True,
+            )
+            commit = subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip()
+            command += ["--commit", commit, "-m", f"round {runs}"]
     else:
         verdicts = os.environ.get(f"FAKE_{role.upper()}", "APPROVED" if role == "reviewer" else "PASSED").split(",")
         verdict = verdicts[min(runs, len(verdicts)) - 1]

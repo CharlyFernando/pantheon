@@ -30,6 +30,18 @@ Ship it.
 
 
 class StepRules(unittest.TestCase):
+    def test_brief_context_keeps_goal_decisions_and_only_the_assigned_step(self):
+        context = plans.brief_context(PLAN, 4)
+        self.assertIn('Ship it.', context)
+        self.assertIn('Python only.', context)
+        self.assertIn('two lines. Depende de: 2 y 3.', context)
+        self.assertNotIn('The board.', context)
+        self.assertNotIn('Who acts.', context)
+
+    def test_brief_context_preserves_unrecognized_plan(self):
+        text = 'Unstructured instructions that must not disappear.'
+        self.assertEqual(plans.brief_context(text, 4), text)
+
     def test_steps_and_needs_come_from_the_steps_section(self):
         steps = plans.parse_steps(PLAN)
         self.assertEqual(list(steps), [1, 2, 3, 4])

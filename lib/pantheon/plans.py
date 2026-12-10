@@ -157,6 +157,20 @@ def step_text(text, number):
     return "\n".join(lines).strip()
 
 
+def brief_context(text, number):
+    """Keep plan-level instructions and the assigned step, or the full text if ambiguous."""
+    section = SECTION.search(text)
+    step = step_text(text, number)
+    if not section or not step:
+        return text
+    preceding = text[:section.start()].rstrip()
+    following = text[section.end():]
+    next_section = re.search(r"(?m)^##\s", following)
+    suffix = following[next_section.start():].strip() if next_section else ""
+    parts = [preceding, f"## Steps\n\n{number}. {step}", suffix]
+    return "\n\n".join(part for part in parts if part)
+
+
 def read_steps(value):
     """{step: needs} from a `steps` header value."""
     steps = {}

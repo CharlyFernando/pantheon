@@ -23,6 +23,7 @@ turn came from; the orchestrator gives it back to that role or to the human.
 """
 
 import datetime
+import json
 import re
 
 ROLES = ("human", "orchestrator", "planner", "coder", "reviewer", "qa")
@@ -298,25 +299,29 @@ def has_description(header, history):
 
 
 def notes_since(history, role):
-    """The instruction notes written after the last turn of `role`, oldest first."""
+    """Human and orchestrator instructions since the role's last turn, oldest first."""
     sections = SECTIONS.split(history)
     turn = re.compile(r"## turn \d+ · " + re.escape(role) + r"(?:@| )")
     last = max((index for index, section in enumerate(sections) if turn.match(section)), default=-1)
-    return [section for index, section in instructions(history) if index > last]
+    notes = dict(instructions(history))
+    external_turn = re.compile(r"## turn \d+ · (?:human|orchestrator)(?:@| )")
+    return [section.rstrip() for index, section in enumerate(sections)
+            if index > last and (index in notes or external_turn.match(section))]
 
 
 def brief_history(history):
-    """Keep the task note of the human or the orchestrator and the latest turn description of each role."""
+    """Keep instructions and human decisions, plus the latest turn of every agent role."""
     latest = {}
-    task = []
     notes = dict(instructions(history))
-    for index, section in enumerate(SECTIONS.split(history)):
+    sections = SECTIONS.split(history)
+    for index, section in enumerate(sections):
         match = re.match(r"## turn \d+ · (\w+)(?:@| )", section)
         if match:
-            latest[match.group(1)] = section.rstrip()
-        elif not task and index in notes:
-            task.append(section.rstrip())
-    return "\n\n".join(task + list(latest.values())) + "\n"
+            latest[match.group(1)] = index
+    human_turn = re.compile(r"## turn \d+ · (?:human|orchestrator)(?:@| )")
+    kept = [section.rstrip() for index, section in enumerate(sections)
+            if index in notes or index in latest.values() or human_turn.match(section)]
+    return "\n\n".join(kept) + "\n"
 
 
 def apply_post(
@@ -336,13 +341,17 @@ def apply_post(
     helpers=None,
     aliases=None,
     operator="human",
+    stage=None,
+    commit_message="",
 ):
     """Return the header and history after `role` posts `text`.
 
     `wanted` is the role the poster names with --next, or None to follow the
     flow. `operator` takes the operational hand-overs: `orchestrator` in an
     item under a mandate. The post releases the item: whoever takes the next
-    turn claims it.
+    turn claims it. `stage` and `commit_message` are a coder's request that
+    Pantheon make the commit itself: it waits in the header until Elios
+    records the SHA, so no checker runs before a real commit exists.
     """
     if role not in ROLES or (wanted and wanted not in ROLES):
         raise ValueError(f"roles are {', '.join(ROLES)}")
@@ -352,8 +361,12 @@ def apply_post(
         raise ValueError("a post needs text")
     if role in CHECKERS and not verdict and wanted not in ("human", operator):
         raise ValueError(f"a {role} needs --verdict unless escalating with --next {operator}")
-    if header.get("kind") == "plan" and commit:
+    if header.get("kind") == "plan" and (commit or stage):
         raise ValueError("a plan post carries no commit")
+    if commit and stage:
+        raise ValueError("post with --commit or with --stage, not both")
+    if stage and role != "coder":
+        raise ValueError("only a coder asks Pantheon to make its commit")
     if helpers and role != "coder":
         raise ValueError("only a coder declares helpers")
     found = findings_of(",".join(findings or []))
@@ -376,7 +389,7 @@ def apply_post(
         header["resume_role"] = back
     else:
         header.pop("resume_role", None)
-    if role == "coder" and commit and commit != header.get("commit"):
+    if role == "coder" and (stage or (commit and commit != header.get("commit"))):
         for checker in CHECKERS:
             header.pop(f"{checker}_commit", None)
             header.pop(f"{checker}_verdict", None)
@@ -388,6 +401,12 @@ def apply_post(
             raise ValueError("PASSED requires APPROVED review on the current commit")
     if commit:
         header["commit"] = commit
+    if stage:
+        header["pending_commit"] = json.dumps(list(stage))
+        header["pending_message"] = commit_message
+    elif role == "coder":
+        header.pop("pending_commit", None)
+        header.pop("pending_message", None)
     if role == "coder" and model:
         header["coder_model"] = model
     if role in CHECKERS or (role == "human" and verdict):
@@ -401,6 +420,8 @@ def apply_post(
     details = [f"model: {model}"] if model else []
     if commit:
         details.append(f"commit: {commit}")
+    if stage:
+        details.append(f"pending commit: {', '.join(stage)}")
     for helper in helpers or []:
         details.append(f"helper: {helper}")
     if role in CHECKERS and verdict and header.get("commit") and not commit:

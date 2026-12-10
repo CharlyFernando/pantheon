@@ -20,13 +20,16 @@ Each look (`Elios.tick`) goes through every repo and:
    quota or usage-limit warning (`agents.state_path`), hands that turn to the
    human without spending the retry, and checks the marked agents: at their
    release time or every `[elios] recheck_minutes`, with a one-word probe;
-7. launches the agent of an approved turn that nobody holds, unless the agent
+7. makes the commit a coder asked for instead of making it itself (its
+   sandbox may keep `.git` read-only), before any checker runs; a commit that
+   fails is told and the turn goes to the human, with no retry;
+8. launches the agent of an approved turn that nobody holds, unless the agent
    is unavailable: that turn waits, with one notice;
-8. tells the human about turns handed to them and steps that became ready.
+9. tells the human about turns handed to them and steps that became ready.
 
-Every action of Elios leaves a note with the key `alert` in the item, of the
-form "falló X porque Y; decidí Z; sigo", and a desktop notice. `pantheon
-alerts` lists them. Elios never approves, posts, or opens an item.
+Every action of Elios leaves a note with the key `alert` in the item and a
+desktop notice. Failures use "falló X porque Y; decidí Z; sigo". `pantheon
+alerts --failures` lists failures. Elios never approves, posts, or opens an item.
 
 What it already did lives in `<home>/elios.json`, not in the items; a file
 that exists and cannot be read stops Elios instead of passing for a first
@@ -38,6 +41,7 @@ Config, all optional:
     [elios]
     interval_seconds = 5
     recheck_minutes = 30
+    max_launches_per_agent = 2
     notify = ["notify-send", "-a", "Pantheon", "{title}", "{body}"]   # [] disables it
     notify_only = ["repo"]   # repos where Elios watches and notifies but launches nothing
 """
@@ -53,9 +57,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
-from . import agents, board, dispatch, orchestrator, permissions, plans, sessions, store
+from . import agents, board, commits, dispatch, orchestrator, permissions, plans, sessions, store
 
 ALREADY_RUNNING = 4
 STATE_UNREADABLE = 5
@@ -71,11 +76,12 @@ UNIT = "pantheon-elios.service"
 DEFAULTS = {
     "interval_seconds": 5,
     "recheck_minutes": 30,
+    "max_launches_per_agent": 2,
     "notify": ["notify-send", "-a", "Pantheon", "{title}", "{body}"],
     "notify_only": [],
 }
 REQUIRED_STATE = ("tried", "told", "ready")
-OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns", "recovering")
+OPTIONAL_STATE = ("retried", "uncertain", "waiting", "waiting_order", "agent_turns", "recovering", "manual_turns")
 BY_HUMAN = re.compile(r"^## turn \d+ · human → ")
 
 
@@ -95,6 +101,9 @@ def settings():
     minutes = merged["recheck_minutes"]
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
         raise ValueError("[elios] recheck_minutes is a positive number")
+    limit = merged["max_launches_per_agent"]
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("[elios] max_launches_per_agent is a positive integer")
     return merged
 
 
@@ -158,11 +167,12 @@ def attempt_of(header):
 
 
 def launchable(slug, ref, header, tried, notify_only):
-    """Whether the turn is approved, an agent's, free, and not tried yet."""
+    """Whether the turn is approved, an agent's, free, not tried yet, and its commit exists."""
     return bool(
         slug not in notify_only
         and header.get("approved")
         and header.get("next") in agents.parse_cast(header.get("cast", ""))
+        and not header.get("pending_commit")
         and not sessions.holder_alive(header)
         and tried.get(ref) != attempt_of(header)
     )
@@ -332,11 +342,19 @@ class Elios:
         self.guarded("overdue attempts", self.cut_overdue)
         self.guarded("uncertain launches", self.settle_uncertain_launches)
         self.guarded("unfinished recoveries", self.finish_recoveries)
+        self.guarded("stale waits", self.clean_waiting)
         self.guarded("unavailable agents", self.review_agents)
         for slug, name, header, _ in store.items(store.repos()):
             if header.get("holder"):
                 self.guarded(f"holder of {slug}/{name}", self.watch_holder, slug, name, header)
         for slug, name, header, _ in store.items(store.repos()):
+            if header.get("pending_commit"):
+                self.guarded(f"commit of {slug}/{name}", self.commit_pending, slug, name)
+        items = store.items(store.repos())
+        for slug, name, header, _ in items:
+            self.guarded(f"queue of {slug}/{name}", self.queue_turn, slug, name, header, notify_only)
+        items.sort(key=lambda item: abs(self.state["waiting_order"].get(f"{item[0]}/{item[1]}", 0)))
+        for slug, name, header, _ in items:
             self.guarded(f"launch of {slug}/{name}", self.launch, slug, name, header, notify_only)
         self.tell()
         self.save()
@@ -512,6 +530,54 @@ class Elios:
         self.note(slug, name, text, "alert")
         notify(title or f"{slug}/{name}: alert", body or text)
 
+    def commit_pending(self, slug, name):
+        """Make the commit a coder asked for, outside its sandbox, and record its SHA in the item.
+
+        Only runs once the turn is free: the coder posted it and no session of
+        the item is alive. Until the SHA is recorded, `launchable` keeps the
+        next role waiting, so a checker never sees a commit that does not exist.
+        """
+        header, _ = store.read(slug, name)
+        if sessions.holder_alive(header):
+            return
+        paths, message = commits.pending(header)
+        try:
+            sha = commits.make(header.get("worktree", ""), paths, message)
+        except (commits.Failed, ValueError, OSError) as e:
+            self.fail_commit(slug, name, str(e))
+            return
+        with store.locked(slug):
+            current, history = store.read(slug, name)
+            if commits.pending(current)[0] != paths:
+                return
+            current = dict(current)
+            current["commit"] = sha
+            current.pop("pending_commit", None)
+            current.pop("pending_message", None)
+            text = f"commit: {sha}\npaths: {', '.join(paths)}\nmessage: {message}"
+            current, history = board.apply_note(current, history, "elios", text, key="commit")
+            store.write(slug, name, current, history)
+
+    def fail_commit(self, slug, name, reason):
+        """Leave the reason in the item and hand the turn to the human; the request is not retried."""
+        with store.locked(slug):
+            current, history = store.read(slug, name)
+            if not current.get("pending_commit"):
+                return
+            current = dict(current)
+            current.pop("pending_commit", None)
+            current.pop("pending_message", None)
+            current.update(next="human", reason=" ".join(f"no se pudo commitear: {reason}".split())[:200], holder="")
+            store.write(slug, name, current, history)
+        self.alert(
+            slug,
+            name,
+            "el commit que pidió el coder",
+            reason,
+            "dejar el turno en tus manos, sin reintentar",
+            title=f"{slug}/{name}: commit failed",
+        )
+
     def cut_overdue(self):
         """Stop the launched attempts that run past `[sessions] max_turn_minutes`."""
         limit = sessions.max_turn_seconds()
@@ -572,6 +638,13 @@ class Elios:
             return
         if not launchable(slug, ref, header, self.state["tried"], notify_only):
             return
+        role = header["next"]
+        agent = agents.parse_cast(header["cast"])[role][0]
+        active = sum(1 for record in sessions.every() if record.get("agent") == agent
+                     and record.get("mode") == "headless" and sessions.running(record))
+        if active >= settings()["max_launches_per_agent"]:
+            return
+        was_waiting = ref in self.state["waiting"] and self.state["waiting_order"].get(ref, 0) <= 0 and agent not in agents.unavailable()
         try:
             message = dispatch.run(slug, name)
         except (dispatch.Busy, dispatch.Unsettled):
@@ -581,6 +654,8 @@ class Elios:
             return
         except (dispatch.Refused, ValueError, OSError) as e:
             self.state["tried"][ref] = attempt_of(header)
+            self.state["waiting"].pop(ref, None)
+            self.state["waiting_order"].pop(ref, None)
             self.save()
             role = header.get("next")
             self.alert(
@@ -588,38 +663,64 @@ class Elios:
             )
             return
         self.state["tried"][ref] = attempt_of(header)
+        self.state["waiting"].pop(ref, None)
+        self.state["waiting_order"].pop(ref, None)
         self.save()
         role = header.get("next")
-        if ref in self.silent:
+        if message.startswith(dispatch.MANUAL):
             self.silent.discard(ref)
             log(message)
-        elif message.startswith(dispatch.MANUAL):
-            self.alert(
-                slug,
-                name,
-                f"lanzar {role}",
-                "su agente se une desde su propia interfaz",
-                "pedirte que lo unas a mano",
-                title=f"{ref}: join as {role}",
-                body=message,
-            )
+            if self.state["manual_turns"].get(ref) == header.get("turn"):
+                return
+            self.state["manual_turns"][ref] = header.get("turn")
+            self.save()
+            agent = agents.parse_cast(header["cast"])[role][0]
+            notice = f"{ref}: le toca a {role} ({agent})"
+            self.note(slug, name, f"{notice}. {message}", "alert")
+            notify(notice, message)
+        elif ref in self.silent:
+            self.silent.discard(ref)
+            log(message)
         else:
-            self.alert(
-                slug,
-                name,
-                f"esperar el turno de {role}",
-                "nadie lo tenía y el ítem está aprobado",
-                f"lanzar al agente: {message}",
-                title=f"{ref}: launched {role}",
-            )
+            text = f"lancé a {role} con {agent} en el turno {header.get('turn')}"
+            if was_waiting:
+                text += f"; relanzo el turno: {agent} volvió"
+            self.note(slug, name, text, "alert")
+            notify(f"{ref}: launched {role}", text)
+
+    def enqueue(self, ref, header, agent):
+        key = f"{attempt_of(header)}|{agent}"
+        if self.state["waiting"].get(ref) != key:
+            self.state["waiting"][ref] = key
+            self.state["waiting_order"][ref] = time.time_ns()
+
+    def queue_turn(self, slug, name, header, notify_only):
+        ref = f"{slug}/{name}"
+        if not header.get("holder") and launchable(slug, ref, header, self.state["tried"], notify_only):
+            agent = agents.parse_cast(header["cast"])[header["next"]][0]
+            self.enqueue(ref, header, agent)
+
+    def clean_waiting(self):
+        current = {f"{slug}/{name}": header for slug, name, header, _ in store.items(store.repos())}
+        for ref, key in list(self.state["waiting"].items()):
+            header = current.get(ref, {})
+            try:
+                cast = agents.parse_cast(header.get("cast", ""))
+            except ValueError:
+                cast = {}
+            agent = cast.get(header.get("next"), ("",))[0]
+            if not header.get("approved") or not agent or key != f"{attempt_of(header)}|{agent}":
+                self.state["waiting"].pop(ref, None)
+                self.state["waiting_order"].pop(ref, None)
 
     def wait_for_agent(self, slug, name, header, why):
         ref = f"{slug}/{name}"
         agent = agents.parse_cast(header.get("cast", ""))[header["next"]][0]
         key = f"{attempt_of(header)}|{agent}"
-        if self.state["waiting"].get(ref) == key:
+        if self.state["waiting"].get(ref) == key and self.state["waiting_order"].get(ref, 0) < 0:
             return
         self.state["waiting"][ref] = key
+        self.state["waiting_order"][ref] = -abs(self.state["waiting_order"].get(ref) or time.time_ns())
         self.save()
         self.alert(
             slug,
@@ -642,15 +743,8 @@ class Elios:
         agent, model = agents.parse_cast(header["cast"])[header["next"]]
         who = f"{agent}:{model}" if model else agent
         slug, _, name = ref.partition("/")
-        self.alert(
-            slug,
-            name,
-            f"lanzar {header['next']}",
-            "este repo es solo de aviso (notify_only)",
-            f"avisarte que le toca a {who}",
-            title=f"{ref}: {header['next']} turn",
-            body=f"{who} is up; launch it with: pantheon dispatch {ref}",
-        )
+        self.note(slug, name, f"avisarte que le toca a {who}; este repo es solo de aviso (notify_only)", "alert")
+        notify(f"{ref}: {header['next']} turn", f"{who} is up; launch it with: pantheon dispatch {ref}")
 
     def review_agents(self):
         """Clear the agents that are back: a session of theirs ended well, or a probe answered."""
@@ -669,12 +763,34 @@ class Elios:
         if answered:
             return self.recover(agent, "respondió a la prueba mínima")
         warning = agents.detect_billing(agent, output)
-        agents.update_unavailable(
-            agent,
-            checked=agents.stamp(),
-            until=warning[1] if warning else "",
-            cause=warning[0] if warning else entry.get("cause", ""),
-        )
+        if warning:
+            agents.update_unavailable(
+                agent, checked=agents.stamp(), until=warning[1], cause=warning[0], probe_error=""
+            )
+            return
+        broken = agents.failure_excerpt(output)
+        cause = "el lanzamiento falla y no es saldo ni cuota" if broken else entry.get("cause", "")
+        agents.update_unavailable(agent, checked=agents.stamp(), until="", cause=cause, probe_error=broken)
+        if broken and broken != entry.get("probe_error"):
+            self.probe_broken(agent, broken)
+
+    def probe_broken(self, agent, error):
+        """Tell, once per distinct error, that `agent` fails for a reason that is not balance or quota."""
+        body = f"{agent} no arranca y no es saldo ni cuota: {error}. Revisá [agents.{agent}]."
+        notify(f"agent {agent} is broken", body)
+        for ref, key in list(self.state["waiting"].items()):
+            if not key.endswith(f"|{agent}"):
+                continue
+            slug, _, name = ref.partition("/")
+            self.alert(
+                slug,
+                name,
+                f"lanzar con {agent}",
+                f"el lanzamiento está roto y no es saldo ni cuota: {error}",
+                "avisarte una sola vez por cada error y seguir esperando; revisá la definición del agente",
+                title=f"{ref}: {agent} is broken",
+                body=body,
+            )
 
     def probe(self, agent, entry):
         """Launch the agent once with a one-word prompt, in an empty directory, with no tools."""
@@ -683,6 +799,7 @@ class Elios:
         agents.check_template(template, f"[agents.{agent}] launch")
         harness = str(uuid.uuid4()) if any("{session}" in part for part in template) else ""
         with tempfile.TemporaryDirectory(prefix="pantheon-probe-") as scratch:
+            self.probe_repo(scratch)
             values = {"sandbox": "read-only", "board": "", "writable": "", "settings": ""}
             if any("{settings}" in part for part in template):
                 values["settings"] = os.path.join(scratch, "settings.json")
@@ -721,23 +838,22 @@ class Elios:
             sessions.stop_group(process.pid, grace=2.0)
             return process.returncode == 0 and not agents.detect_billing(agent, output), output
 
+    def probe_repo(self, scratch):
+        """`scratch` as a git repo: an agent that refuses to start outside one still answers the probe."""
+        try:
+            subprocess.run(
+                ["git", "init", "-q", scratch],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=PROBE_TIMEOUT,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"could not init the probe directory {scratch}: {e}")
+
     def recover(self, agent, why):
         agents.clear_unavailable(agent)
-        waiting = [ref for ref, key in self.state["waiting"].items() if key.endswith(f"|{agent}")]
-        for ref in waiting:
-            del self.state["waiting"][ref]
         self.save()
-        notify(f"agent {agent} is available", f"{why}; the turns that waited for it launch now")
-        for ref in waiting:
-            slug, _, name = ref.partition("/")
-            self.alert(
-                slug,
-                name,
-                f"lanzar con {agent}",
-                "estaba sin saldo o cuota",
-                f"relanzar el turno: {agent} volvió ({why})",
-                title=f"{ref}: {agent} is back",
-            )
+        notify(f"agent {agent} is available", why)
 
     def tell_turn(self, ref, header, history):
         """Tell the human, once per turn, that it is theirs; not when they left it there."""
@@ -749,15 +865,8 @@ class Elios:
             return
         why = [part for part in (header.get("verdict"), header.get("reason")) if part]
         slug, _, name = ref.partition("/")
-        self.alert(
-            slug,
-            name,
-            "el avance automático del ítem",
-            f"el turno pasó al humano ({' · '.join(why) or 'sin motivo'})",
-            "avisarte",
-            title=f"{ref}: your turn",
-            body=" · ".join(why + [header.get("title") or f"turn {turn}"]),
-        )
+        self.note(slug, name, f"avisarte: el turno pasó al humano ({' · '.join(why) or 'sin motivo'})", "alert")
+        notify(f"{ref}: your turn", " · ".join(why + [header.get("title") or f"turn {turn}"]))
 
     def tell_ready(self, ref, header, pairs):
         """Tell the human which steps of an approved plan became ready."""
@@ -777,15 +886,8 @@ class Elios:
         slug, _, name = ref.partition("/")
         mandate = bool(header.get("orchestrator"))
         approver = ("la del orquestador", "the orchestrator's") if mandate else ("tu aprobación", "your")
-        self.alert(
-            slug,
-            name,
-            "el avance del plan",
-            f"los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y {approver[0]}",
-            "avisarte",
-            title=f"{ref}: steps ready",
-            body=f"Step {shown}{more} can start; each one needs its item and {approver[1]} approval.",
-        )
+        self.note(slug, name, f"avisarte: los pasos {shown}{more} quedaron listos y cada uno necesita su ítem y {approver[0]}", "alert")
+        notify(f"{ref}: steps ready", f"Step {shown}{more} can start; each one needs its item and {approver[1]} approval.")
 
 
 def serve(once=False, interval=None):

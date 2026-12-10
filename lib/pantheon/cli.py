@@ -18,9 +18,12 @@ from . import (
     authorship,
     batch,
     board,
+    commits,
+    contracts,
     dashboard,
     dispatch,
     elios,
+    frozen,
     orchestrator,
     permissions,
     plans,
@@ -66,15 +69,7 @@ def identity(args, required=True):
 
 def role_contract(role):
     """The contract of `role`; an agent's also carries the common rules."""
-    try:
-        with open(os.path.join(ROLES_DIR, f"{role}.md"), encoding="utf-8") as source:
-            contract = source.read().strip()
-    except FileNotFoundError:
-        return ""
-    if role == "human":
-        return contract
-    with open(COMMON_RULES, encoding="utf-8") as source:
-        return f"{contract}\n\n{source.read().strip()}"
+    return contracts.role_contract(role)
 
 
 def resolve(ref, explicit_repo=None):
@@ -147,7 +142,7 @@ def text_of(args):
     return getattr(args, "message", None) or ""
 
 
-def plan_context(slug, header):
+def plan_context(slug, header, brief=False):
     """The plan an item belongs to, as text printed with the item, or ""."""
     if header.get("kind") == "plan":
         if header.get("plan_version", "0") == "0":
@@ -171,7 +166,7 @@ def plan_context(slug, header):
         opened = header.get("plan_version", "")
         if opened and opened != version:
             lines.append(f"This item was opened at plan v{opened}.")
-    lines.append(text)
+    lines.append(plans.brief_context(text, int(step)) if brief and step.isdigit() else text)
     return "\n".join(lines) + "\n"
 
 
@@ -374,6 +369,14 @@ def new_worktree(slug, item, branch, base, common, merges=()):
     return path, branch
 
 
+def frozen_spec(slug, item, header):
+    """(reference, spec) of the snapshot an item was approved with, or ("", None) when it has none or it cannot be read."""
+    try:
+        return header.get("spec", ""), frozen.load(slug, item, header)
+    except frozen.Invalid:
+        return header.get("spec", ""), None
+
+
 def human_only(command):
     if os.environ.get("PANTHEON_SESSION"):
         raise Failure(f"{command} is the human's; an agent session cannot run it")
@@ -409,16 +412,19 @@ def cmd_approve(args):
                     )
             else:
                 cast = agents.complete_cast(board.flow_of(header), given)
-        except (PermissionError, ValueError) as e:
+            previous = frozen_spec(slug, item, header)
+            ref, spec = frozen.freeze(slug, item, cast)
+        except (PermissionError, ValueError, OSError) as e:
             raise Failure(e) from e
         header["cast"] = agents.format_cast(cast)
+        header["spec"] = ref
         header["approved"] = board.now_stamp()
         header["approval"] = secrets.token_hex(4)
         header, history = board.apply_note(
             header,
             history,
             role,
-            f"Approved for dispatch. Cast: {header['cast']}",
+            f"Approved for dispatch. Cast: {header['cast']}. {frozen.note(ref, previous[0], previous[1], spec)}",
             agent=record["agent"] if record else None,
             session_id=record["id"] if record else None,
         )
@@ -544,6 +550,8 @@ def cmd_alerts(args):
         if args.item and args.item not in (name, f"{slug}/{name}"):
             continue
         rows += [(stamp, f"{slug}/{name}", author, text) for stamp, author, text in board.keyed_notes(history, "alert")]
+    if getattr(args, "failures", False):
+        rows = [row for row in rows if row[3].startswith("falló ")]
     if getattr(args, "json", False):
         emit_json({
             "alerts": [
@@ -662,16 +670,29 @@ def cmd_post(args):
         guard_turn(header, args)
         before = dict(header)
         try:
+            stage = list(args.stage or [])
+            if stage or args.commit_message:
+                if not (stage and args.commit_message):
+                    raise ValueError("--stage and --commit-message go together")
+                if args.commit:
+                    raise ValueError("post with --commit or with --stage, not both")
+                if role != "coder":
+                    raise ValueError("only a coder asks Pantheon to make its commit")
+                stage, commit_message = commits.check(header.get("worktree"), stage, args.commit_message)
+            else:
+                commit_message = ""
             mandate = orchestrator.mandate_of(slug, header)
             if role == "orchestrator":
                 orchestrator.require(slug, header, record)
             aliases = model_aliases()
             commit = args.commit
             if header.get("kind", "change") != "plan":
-                if role == "coder" and args.next != "human":
+                if role == "coder" and commit:
                     commit = current_commit(header, commit)
-                elif role == "coder" and commit:
-                    commit = current_commit(header, commit)
+                elif role == "coder" and not stage and args.next != "human":
+                    raise ValueError(
+                        "a coder posts a commit: --commit <sha>, or --stage <path> and --commit-message"
+                    )
                 elif role in board.CHECKERS and args.verdict:
                     evaluated = current_commit(header, commit or header.get("commit"))
                     if evaluated != header.get("commit"):
@@ -696,6 +717,8 @@ def cmd_post(args):
                 aliases=aliases,
                 live_holder=sessions.holder_alive(header),
                 operator="orchestrator" if mandate else "human",
+                stage=stage,
+                commit_message=commit_message,
             )
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
@@ -715,7 +738,7 @@ def cmd_post(args):
 
 def available(header, role, after_turn, record, history=""):
     """Whether the turn is `role`'s past `after_turn` and no other live session holds it."""
-    if not board.ready(header, role, after_turn):
+    if header.get("pending_commit") or not board.ready(header, role, after_turn):
         return False
     if record and role == "orchestrator":
         try:
@@ -819,10 +842,10 @@ def steps_to_open(slug, header, record, found):
 
 
 def cmd_inbox(args):
-    role, record = identity(args, required=False)
+    role, record = (None, None) if args.agent else identity(args, required=False)
     beat = Beat(record)
     deadline = time.monotonic() + args.timeout if args.timeout else None
-    handed = args.handed_to or []
+    handed = (args.handed_to or []) if not args.agent else []
     already = holders(scope(args), handed)
     while True:
         slugs = scope(args)
@@ -831,7 +854,9 @@ def cmd_inbox(args):
         pending = [
             (slug, name, header, history)
             for slug, name, header, history in found
-            if available(header, role, -1, record, history)
+            if (args.agent and agents.parse_cast(header.get("cast", "")).get(header.get("next"), (None,))[0] == args.agent
+                and available(header, header.get("next"), -1, None, history))
+            or (not args.agent and available(header, role, -1, record, history))
             or (f"{slug}/{name}" in current and already.get(f"{slug}/{name}") != current[f"{slug}/{name}"])
             or (role == "orchestrator" and steps_to_open(slug, header, record, found))
         ]
@@ -842,10 +867,14 @@ def cmd_inbox(args):
                 if ready_steps:
                     print(f"steps ready to open: {', '.join(map(str, ready_steps))}")
                 print_item(slug, header, board.last_post(history))
+                if args.agent:
+                    wanted = header["next"]
+                    agent, model = agents.parse_cast(header["cast"])[wanted]
+                    print(f"{permissions.command()} join {slug}/{name} --role {wanted} --agent {agent} --model {model or '<model>'}")
                 print()
             return 0
         if deadline is not None and time.monotonic() >= deadline:
-            print(f"timeout waiting for any item for {role}", file=sys.stderr)
+            print(f"timeout waiting for any item for {args.agent or role}", file=sys.stderr)
             return 2
         beat()
         time.sleep(args.interval)
@@ -1206,8 +1235,9 @@ def cmd_escalate(args):
         header["level"] = above
         cast = orchestrator.item_cast(plan_header, header, history)
         header["cast"] = agents.format_cast(cast)
+        header["spec"], traced = frozen.refreeze(header["repo"], header["item"], header, cast)
         orchestrator.reopen(header, board.flow_of(header)[0])
-        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']}"), None
+        return header, (f"el coder de {level}", reason, f"subir al coder a {above}: {header['cast']}. {traced}"), None
 
     return mandate_action(args, escalate)
 
@@ -1265,7 +1295,7 @@ def cmd_show(args):
             "header": header,
             "history": board.brief_history(history) if args.brief else history,
         }
-        context = plan_context(slug, header)
+        context = plan_context(slug, header, brief=args.brief)
         if context:
             payload["plan_context"] = context
         if args.brief and header.get("commit"):
@@ -1283,7 +1313,7 @@ def cmd_show(args):
             cwd=header.get("worktree") or store.main_checkout(slug), capture_output=True, text=True,
         )
         print(result.stdout if result.returncode == 0 else result.stderr, end="")
-    context = plan_context(slug, header)
+    context = plan_context(slug, header, brief=args.brief)
     if context:
         print()
         print(context, end="")
@@ -1399,6 +1429,11 @@ def parser():
     post.add_argument("item")
     post.add_argument("--next", choices=board.ROLES, help="default: the flow; agents may only escalate to human")
     post.add_argument("--commit")
+    post.add_argument(
+        "--stage", action="append",
+        help="a changed path for the commit Pantheon makes (repeatable; the alternative to --commit)",
+    )
+    post.add_argument("--commit-message", help="the message of the commit Pantheon makes, with --stage")
     post.add_argument("--helper", action="append", help="coder helper agent:model, repeatable")
     post.add_argument("--verdict", choices=board.VERDICTS)
     post.add_argument("--findings")
@@ -1422,6 +1457,7 @@ def parser():
     show.set_defaults(run=cmd_show)
 
     inbox = commands.add_parser("inbox", parents=[common, actor], help="block until any item is yours")
+    inbox.add_argument("--agent", help="wait for any free turn assigned to this agent")
     inbox.add_argument("--handed-to", action="append", choices=board.ROLES)
     inbox.add_argument("--all", action="store_true", help="every repo")
     inbox.add_argument("--timeout", type=float)
@@ -1529,6 +1565,7 @@ def parser():
     alerts = commands.add_parser("alerts", parents=[common], help="what Elios and the orchestrator did and why: their `alert` notes")
     alerts.add_argument("item", nargs="?", help="one item; default: every item in scope")
     alerts.add_argument("--all", action="store_true", help="every repo")
+    alerts.add_argument("--failures", action="store_true", help="show only failure alerts")
     alerts.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     alerts.set_defaults(run=cmd_alerts)
 

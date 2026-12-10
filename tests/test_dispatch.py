@@ -297,9 +297,8 @@ class RolePermissions(DispatchEnv):
         self.approve(coder="fcodex:m1", reviewer="fcodex:m2", qa="fcodex:m3")
         self.drive()
         coder, reviewer, qa = self.extras()
-        self.assertEqual((coder["sandbox"], coder["add_dir"]), ("danger-full-access", ""))
-        for other in (reviewer, qa):
-            self.assertEqual((other["sandbox"], other["add_dir"]), ("workspace-write", self.home))
+        for each in (coder, reviewer, qa):
+            self.assertEqual((each["sandbox"], each["add_dir"]), ("workspace-write", self.home))
         self.assertEqual(coder["codex_home"], os.path.join(self.tmp.name, "codex-home"))
 
     def test_agents_run_in_their_own_group_with_stdin_closed(self):
@@ -311,9 +310,11 @@ class RolePermissions(DispatchEnv):
         self.assertTrue(extra["group_leader"])
 
     def test_dispatch_checks_everything_before_taking_the_item(self):
-        self.approve(coder="badtpl:m1")
+        refused = self.cli(self.alpha, "approve", "A-1", "--cast", "coder=badtpl:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3")
+        self.assertIn("unknown placeholder {nope}", refused.stderr)
+        self.assertFalse(store.read("alpha", "A-1")[0].get("approved"))
         failed = self.cli(self.alpha, "dispatch", "A-1")
-        self.assertIn("unknown placeholder {nope}", failed.stderr)
+        self.assertIn("is not approved", failed.stderr)
         self.assertEqual(sessions.every(), [])
         self.assertEqual(store.read("alpha", "A-1")[0].get("holder", ""), "")
 
@@ -472,11 +473,11 @@ class RolePermissions(DispatchEnv):
             self.assertEqual(template[template.index("--settings") + 1], "{settings}")
         for builtin in ("launch", "resume"):
             template = agents.definition("codex")[builtin]
-            self.assertIn(agents.CODEX_NO_ATTRIBUTION, template)
+            self.assertNotIn("commit_attribution", " ".join(template), "codex 0.175 rejects that -c field")
 
     def test_a_derived_codex_resume_uses_overrides_instead_of_exec_only_options(self):
         launch = [
-            "env", "CODEX_HOME=/x", "codex", "exec", "--json", "--skip-git-repo-check", "-c", agents.CODEX_NO_ATTRIBUTION,
+            "env", "CODEX_HOME=/x", "codex", "exec", "--json", "--skip-git-repo-check", "-c", 'model_reasoning_effort="high"',
             "--sandbox", "{sandbox}", "--add-dir", "{board}", "--model", "{model}", "{prompt}",
         ]
         resume = agents.derive_resume(launch)
@@ -484,7 +485,7 @@ class RolePermissions(DispatchEnv):
             resume,
             [
                 "env", "CODEX_HOME=/x", "codex", "exec", "resume", "{session}", "--json", "--skip-git-repo-check",
-                "-c", agents.CODEX_NO_ATTRIBUTION, "-c", 'sandbox_mode="{sandbox}"', "-c", "{writable}",
+                "-c", 'model_reasoning_effort="high"', "-c", 'sandbox_mode="{sandbox}"', "-c", "{writable}",
                 "--model", "{model}", "{prompt}",
             ],
         )

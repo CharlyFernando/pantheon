@@ -1,8 +1,11 @@
 """Launching the agent whose turn it is, once the human approved the item.
 
 `approve` records the cast and the human's approval in the item header
-(`cast`, `approved`). `dispatch` then starts the agent the cast names for the
-role in `next`, in the item's worktree, without an interface:
+(`cast`, `approved`) and freezes the resolved configuration (frozen.py,
+header `spec`). `dispatch` then starts the agent the cast names for the
+role in `next`, in the item's worktree, without an interface, from that
+frozen configuration and never from the live config; an item without a valid
+snapshot is refused until it is approved again:
 
 - it refuses an item that is not approved, whose turn is the human's or that
   a live session holds, and never launches over a process of the item that
@@ -29,7 +32,7 @@ import os
 import subprocess
 import uuid
 
-from . import agents, board, permissions, sessions, store, usage
+from . import agents, board, contracts, frozen, permissions, sessions, store, usage
 
 MANUAL = "manual"
 
@@ -69,13 +72,12 @@ def logs_dir():
     return path
 
 
-def prompt(slug, item, role, session_id, header, resumed, retry=False):
-    command = permissions.command()
+def prompt(slug, item, role, session_id, header, resumed, retry=False, prefix=None, command=None):
+    command = command or permissions.command()
     note_path = os.path.join(store.home(), "notes", f"{session_id}.md")
     lines = [
         f"Eres el {role} del ítem {slug}/{item} en Pantheon, lanzado sin interfaz.",
         f"Sesión {session_id} en PANTHEON_SESSION; ítem tomado. No hagas join.",
-        f"Lee: {command} role {role}",
         f"Lee: {command} show {slug}/{item} --brief",
         f"Trabaja solo en {header.get('worktree') or store.main_checkout(slug) or ''}, según el contrato.",
         f"Escribe la nota completa con Write fuera del worktree: {note_path}.",
@@ -90,6 +92,11 @@ def prompt(slug, item, role, session_id, header, resumed, retry=False):
         notes = []
     if notes:
         lines += ["", "Notas del humano y del orquestador desde tu último turno (síguelas):", "", *notes]
+    if header.get("plan"):
+        from . import cli
+        context = cli.plan_context(slug, header, brief=True)
+        if context:
+            lines += ["", context.rstrip()]
     if retry:
         lines.insert(
             0,
@@ -98,7 +105,7 @@ def prompt(slug, item, role, session_id, header, resumed, retry=False):
         )
     elif resumed:
         lines.insert(0, "Es una nueva ronda de un ítem en el que ya trabajaste: lee los hallazgos del último turno.\n")
-    return "\n".join(lines)
+    return (prefix if prefix is not None else contracts.prefix(role)) + "# Contexto del turno\n\n" + "\n".join(lines)
 
 
 def previous_session(slug, item, role, agent, model):
@@ -141,6 +148,8 @@ def plan(slug, item):
     if not header.get("approved"):
         raise Refused(f"{slug}/{item} is not approved: the human runs `approve {slug}/{item} --cast …` first")
     role = header.get("next", "")
+    if header.get("pending_commit"):
+        raise Refused(f"{slug}/{item} waits for the commit Pantheon owes its coder; Elios makes it first")
     if role == "human":
         raise Refused(f"{slug}/{item} waits on the human")
     cast = agents.parse_cast(header.get("cast", ""))
@@ -154,11 +163,14 @@ def plan(slug, item):
         raise Busy(f"session {live['id']} is still running for {live['role']} on {slug}/{item}")
     agent, model = cast[role]
     try:
-        spec = agents.definition(agent)
+        spec = frozen.role_of(frozen.load(slug, item, header), role, agent, model)
     except ValueError as e:
         raise Refused(str(e)) from e
-    if not spec.get("enabled", True):
-        raise Refused(f"agent {agent} is disabled in the config")
+    try:
+        if not agents.definition(agent, slug).get("enabled", True):
+            raise Refused(f"agent {agent} is disabled in the config")
+    except ValueError as e:
+        raise Refused(str(e)) from e
     try:
         entry = agents.unavailable().get(agent)
     except agents.StateError as e:
@@ -176,8 +188,8 @@ def checked_template(spec, agent, resumes, role, slug):
     if not template:
         raise Refused(f"agent {agent} has no launch command in the config")
     try:
-        agents.check_template(template, f"[agents.{agent}] {kind}")
-        permissions.profile(role, slug)
+        agents.check_template(template, f"approved {agent} {kind}")
+        frozen.check_template_safe(template, f"approved {agent} {kind}")
     except ValueError as e:
         raise Refused(str(e)) from e
     return template
@@ -185,8 +197,7 @@ def checked_template(spec, agent, resumes, role, slug):
 
 def environment(spec, session_id):
     env = {**os.environ, "PANTHEON_SESSION": session_id}
-    if spec.get("codex_home"):
-        env["CODEX_HOME"] = os.path.abspath(os.path.expanduser(str(spec["codex_home"])))
+    env.update(spec.get("env") or {})
     return env
 
 
@@ -212,7 +223,7 @@ def run(slug, item, dry_run=False, expect_turn=None):
     if not worktree or not os.path.isdir(worktree):
         raise Refused(f"the worktree of {slug}/{item} does not exist: {worktree or '(none)'}")
     previous = previous_session(slug, item, role, agent, model)
-    resumes = bool(previous and previous.get("harness_session") and spec.get("resume"))
+    resumes = bool(previous and previous.get("harness_session") and spec.get("resume") and previous.get("prefix_hash") == spec["prefix_hash"])
     template = checked_template(spec, agent, resumes, role, slug)
     retry = attempted(slug, item, header.get("turn", "0"))
     harness = ""
@@ -221,12 +232,14 @@ def run(slug, item, dry_run=False, expect_turn=None):
     elif any("{session}" in part for part in template):
         harness = str(uuid.uuid4())
     if dry_run:
-        text = prompt(slug, item, role, previous["id"] if resumes else "<new>", header, resumes, retry)
+        text = prompt(slug, item, role, previous["id"] if resumes else "<new>", header, resumes, retry, spec["prefix"], spec["pantheon"])
         values = {
-            "sandbox": permissions.sandbox(role),
-            "board": permissions.board_dir(role),
-            "writable": permissions.writable_roots(role),
+            "sandbox": spec["sandbox"],
+            "board": spec["writable_roots"][0],
+            "writable": permissions.writable_roots(role, spec["writable_roots"]),
             "settings": "<settings>",
+            "effort": spec["effort"],
+            "profile": spec["profile"],
         }
         return f"would run in {worktree}: {agents.describe(agents.argv(template, text, harness, model, **values))}"
 
@@ -257,14 +270,14 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
     """Start the process of an already held turn."""
     try:
         os.makedirs(os.path.join(store.home(), "notes"), exist_ok=True)
-        values = permissions.launch_values(role, record["id"], slug, template)
-        text = prompt(slug, item, role, record["id"], header, resumes, retry)
+        values = permissions.launch_values(role, record["id"], slug, template, spec)
+        text = prompt(slug, item, role, record["id"], header, resumes, retry, spec["prefix"], spec["pantheon"])
         command = agents.argv(template, text, harness, model, **values)
         log_path = os.path.join(logs_dir(), f"{record['id']}.log")
         attempt = len(record.get("usage", [])) + 1
         turn = header.get("turn", "0")
         number = len(sessions.turn_history(slug, item, turn)) + 1
-        entry = {"number": number, "turn": turn, "launched": sessions.stamp(), "launched_at": usage.precise_now(), "resumed": resumes, "retry": retry, "ended": "", "outcome": ""}
+        entry = {"number": number, "turn": turn, "launched": sessions.stamp(), "launched_at": usage.precise_now(), "resumed": resumes, "retry": retry, "ended": "", "outcome": "", "prefix_hash": spec["prefix_hash"], "prefix_version": spec["prefix_version"], "prompt_bytes": len(text.encode("utf-8"))}
         offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(f"\n===== {sessions.stamp()} {board.signature(role, agent, record['id'])} on {slug}/{item}\n")
@@ -281,6 +294,8 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
                 attempt=attempt,
                 launched_turn=header.get("turn", "0"),
                 harness_session=harness,
+                codex_home=spec.get("codex_home", ""),
+                prefix_hash=spec["prefix_hash"],
             )
             process = subprocess.Popen(
                 command,

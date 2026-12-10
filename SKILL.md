@@ -21,8 +21,17 @@ pantheon init TASK-42 --title "Corregir el login"
 pantheon join TASK-42 --role coder --agent claude --model claude-opus-5-5
 pantheon show TASK-42 --brief
 pantheon post TASK-42 --session s-1a2b3c --commit <sha-completo> --file /ruta/fuera-del-worktree/nota.md
+# un coder que no puede escribir `.git`: Pantheon hace el commit
+pantheon post TASK-42 --session s-1a2b3c --stage src/login.py --commit-message "fix: corregir el login" --file /ruta/fuera-del-worktree/nota.md
 pantheon list --all
 ```
+
+Con `--stage` (una vez por archivo, relativo al worktree y cambiado) y
+`--commit-message` (una línea, sin firmas de agentes), el coder pide el commit
+en vez de hacerlo: es el flujo de Codex con `workspace-write`, que deja `.git`
+read-only en un worktree enlazado. Pantheon lo hace fuera del sandbox y
+registra el SHA antes de lanzar al reviewer; si falla, el turno pasa al humano
+con una alerta.
 
 `join` devuelve la sesión y su contrato; `role ROL` lo vuelve a mostrar.
 Usa el modelo exacto que ejecutas. Todo agente publica con `--session` o
@@ -110,6 +119,7 @@ En una sesión interactiva, ejecuta `wait ITEM --session ID --after-turn N`
 o `inbox --session ID` en segundo plano y para. `inbox --role human --all`
 es el inbox humano; `--handed-to human` despierta al recibir una entrega.
 Un timeout de inbox sale con 2. No hagas polling manual.
+Una sesión interactiva que hace reviewer/QA en varios ítems ejecuta `inbox --agent <su agente> --all` en segundo plano.
 
 Si te lanzaron sin interfaz, no hagas join ni esperes: publica y termina;
 Pantheon te relanza. Los contratos contienen ese cierre único.

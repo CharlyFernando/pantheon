@@ -5,7 +5,8 @@ its model, gets exactly those. They protect against mistakes, not against a
 malicious agent: every agent runs as the same system user.
 
 - everyone: the Pantheon commands of their role, read-only git and reading;
-- the coder also edits, runs `git add` and `git commit`;
+- the coder also edits, runs `git add` and `git commit`; when its sandbox
+  keeps `.git` read-only it asks Pantheon for the commit instead (`post --stage`).
 - nobody pushes, runs `gh` or `glab`, or reads `.env` files.
 
 A repo adds the commands of its own checks in the config:
@@ -15,8 +16,15 @@ A repo adds the commands of its own checks in the config:
 
 Claude gets them as a settings file at `<home>/agents/<session>.json`, passed
 with the `{settings}` placeholder and deleted when the session closes. Codex
-gets a sandbox per role: the coder `danger-full-access` (`workspace-write`
-cannot write `.git`), the others `workspace-write` plus Pantheon's home.
+gets `workspace-write` for every role, plus Pantheon's home as its only
+explicit root. `danger-full-access` is never launched, by default or by an
+override in a template. A coder under `workspace-write` cannot write the index
+of a linked worktree, so it never commits: it posts the paths and the message
+and Elios, outside the sandbox, makes the commit (commits.py).
+
+The values of an approval are frozen (frozen.py): `launch_values` and
+`profile` take the frozen entry of the role, so a later config change does not
+reach a launch.
 """
 
 import json
@@ -62,8 +70,10 @@ CODER_GIT_DENIED = (
 )
 NEVER = ("git push", "gh", "glab")
 SECRET_FILES = ("**/.env", "**/.env.*")
-SANDBOX = {"coder": "danger-full-access"}
+SANDBOX = {}
 DEFAULT_SANDBOX = "workspace-write"
+ALLOWED_SANDBOXES = ("read-only", "workspace-write")
+OPENS_SANDBOX = re.compile(r"danger-full-access|dangerously-bypass|--yolo|sandbox_mode\s*=\s*.?(?:danger|none)")
 NO_ATTRIBUTION = {"commit": "", "pr": "", "sessionUrl": False}
 ENV_WILDCARD = re.compile(r"\b[A-Za-z_]\w*=\S*\*")
 
@@ -104,8 +114,11 @@ def file_rule(tool, pattern):
     return f"{tool}({pattern})"
 
 
-def profile(role, repo=None, pantheon=None):
-    """{"allow": [...], "deny": [...]} in Claude Code rule syntax for `role`."""
+def profile(role, repo=None, pantheon=None, extra=None):
+    """{"allow": [...], "deny": [...]} in Claude Code rule syntax for `role`.
+
+    `extra` are the frozen command rules of the repo; None reads the config.
+    """
     if role not in PANTHEON_COMMANDS:
         raise ValueError(f"no permissions for the role {role!r}; they exist for {', '.join(PANTHEON_COMMANDS)}")
     pantheon = pantheon or command()
@@ -133,7 +146,7 @@ def profile(role, repo=None, pantheon=None):
         protected = [*SECRET_FILES, *(f"{store.home()}/{directory}/**" for directory in ("boards", "sessions", "agents"))]
         protected.append(f"{agents.SKILL_DIR}/**")
         deny += [file_rule(tool, pattern) for tool in WRITE_TOOLS for pattern in protected]
-    allow += extra_rules(repo)
+    allow += list(extra_rules(repo) if extra is None else extra)
     return {"allow": allow, "deny": deny}
 
 
@@ -141,13 +154,14 @@ def settings_path(session_id):
     return os.path.join(store.home(), "agents", f"{store.check_name('session', session_id)}.json")
 
 
-def write_settings(session_id, role, repo=None):
+def write_settings(session_id, role, repo=None, frozen=None):
     """Write the Claude settings of the session; return their path."""
     path = settings_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     notes = os.path.join(store.home(), "notes")
     os.makedirs(notes, exist_ok=True)
-    settings = {"attribution": NO_ATTRIBUTION, "permissions": profile(role, repo)}
+    rules = profile(role, repo, frozen["pantheon"], frozen["allow"]) if frozen else profile(role, repo)
+    settings = {"attribution": NO_ATTRIBUTION, "permissions": rules}
     settings["permissions"]["allow"].append(file_rule("Edit", f"{notes}/{session_id}.md"))
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path
@@ -165,23 +179,49 @@ def sandbox(role):
 
 
 def board_dir(role):
-    """The directory a sandboxed role must still write to, empty when the sandbox is open.
+    """Pantheon's home, the one explicit root a sandboxed role writes to.
 
-    It is Pantheon's home: `post` writes the board and its lock, and every
-    command refreshes the session record under `<home>/sessions`.
+    `post` writes the board and its lock, and every command refreshes the
+    session record under `<home>/sessions`.
     """
-    return "" if sandbox(role) == "danger-full-access" else store.home()
+    return store.home()
 
 
-def writable_roots(role):
-    """The `-c` override that adds the boards to a sandbox, or "" when none is needed."""
-    board = board_dir(role)
-    return f"sandbox_workspace_write.writable_roots={json.dumps([board])}" if board else ""
+def writable_roots(role, roots=None):
+    """The `-c` override that adds the roots to a sandbox, or "" when none is needed."""
+    roots = [board_dir(role)] if roots is None else list(roots)
+    return f"sandbox_workspace_write.writable_roots={json.dumps(roots)}" if roots else ""
 
 
-def launch_values(role, session_id, repo=None, template=()):
-    """The permission placeholders of a template for this role and session."""
-    values = {"sandbox": sandbox(role), "board": board_dir(role), "writable": writable_roots(role), "settings": ""}
+def check_frozen(role, entry, home):
+    """ValueError when a frozen role entry asks for more than the policy gives `role`."""
+    if entry["sandbox"] not in ALLOWED_SANDBOXES:
+        raise ValueError(f"sandbox {entry['sandbox']!r} is not one of {', '.join(ALLOWED_SANDBOXES)}")
+    if entry["sandbox"] != sandbox(role):
+        raise ValueError(f"sandbox {entry['sandbox']!r} is not the one of {role} ({sandbox(role)})")
+    if entry["writable_roots"] != [home] or not home or not os.path.isabs(home):
+        raise ValueError(f"writable roots {entry['writable_roots']!r} are not Pantheon's home")
+    if not isinstance(entry["allow"], list) or not all(isinstance(rule, str) for rule in entry["allow"]):
+        raise ValueError("allow is a list of rules")
+    for rule in entry["allow"]:
+        if ENV_WILDCARD.search(rule):
+            raise ValueError(f"{rule!r}: a * inside an environment variable value is unsafe")
+    profile(role, None, entry["pantheon"], extra=entry["allow"])
+
+
+def launch_values(role, session_id, repo=None, template=(), frozen=None):
+    """The permission placeholders of a template for this role and session.
+
+    `frozen` is the approved entry of the role; without it the live policy is used.
+    """
+    if frozen:
+        roots = frozen["writable_roots"]
+        values = {
+            "sandbox": frozen["sandbox"], "board": roots[0], "writable": writable_roots(role, roots), "settings": "",
+            "effort": frozen["effort"], "profile": frozen["profile"],
+        }
+    else:
+        values = {"sandbox": sandbox(role), "board": board_dir(role), "writable": writable_roots(role), "settings": ""}
     if any("{settings}" in part for part in template):
-        values["settings"] = write_settings(session_id, role, repo)
+        values["settings"] = write_settings(session_id, role, repo, frozen)
     return values
