@@ -542,6 +542,27 @@ launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('
         self.assertIn("could not start ghost", told[1])
         self.assertEqual(self.header("A-2")["holder"], "")
 
+    def test_manual_turn_is_a_notice_once_per_turn(self):
+        self.approve("ide:gemini-3")
+        watcher = elios.Elios()
+        watcher.tick()
+        watcher.tick()
+        self.assertEqual(len(self.told()), 1)
+        self.assertIn("alpha/A-1: le toca a coder (ide)", self.told()[0])
+        self.assertIn("join alpha/A-1 --role coder --agent ide --model gemini-3", self.told()[0])
+        self.assertNotIn("falló", self.notes("alert")[0][2])
+        self.assertIn("le toca a coder (ide)", self.ok(self.alpha, "alerts"))
+        header, history = store.read("alpha", "A-1")
+        header["approval"] = "new-approval"
+        store.write("alpha", "A-1", header, history)
+        elios.Elios().tick()
+        self.assertEqual(len(self.told()), 1)
+        header, history = store.read("alpha", "A-1")
+        header["turn"] = "1"
+        store.write("alpha", "A-1", header, history)
+        watcher.tick()
+        self.assertEqual(len(self.told()), 2)
+
     def test_a_busy_item_is_tried_again(self):
         self.approve()
         watcher = elios.Elios()

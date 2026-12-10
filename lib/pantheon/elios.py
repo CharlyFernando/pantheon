@@ -78,7 +78,7 @@ DEFAULTS = {
     "notify_only": [],
 }
 REQUIRED_STATE = ("tried", "told", "ready")
-OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns", "recovering")
+OPTIONAL_STATE = ("retried", "uncertain", "waiting", "agent_turns", "recovering", "manual_turns")
 BY_HUMAN = re.compile(r"^## turn \d+ · human → ")
 
 
@@ -645,19 +645,20 @@ class Elios:
         self.state["tried"][ref] = attempt_of(header)
         self.save()
         role = header.get("next")
-        if ref in self.silent:
+        if message.startswith(dispatch.MANUAL):
             self.silent.discard(ref)
             log(message)
-        elif message.startswith(dispatch.MANUAL):
-            self.alert(
-                slug,
-                name,
-                f"lanzar {role}",
-                "su agente se une desde su propia interfaz",
-                "pedirte que lo unas a mano",
-                title=f"{ref}: join as {role}",
-                body=message,
-            )
+            if self.state["manual_turns"].get(ref) == header.get("turn"):
+                return
+            self.state["manual_turns"][ref] = header.get("turn")
+            self.save()
+            agent = agents.parse_cast(header["cast"])[role][0]
+            notice = f"{ref}: le toca a {role} ({agent})"
+            self.note(slug, name, f"{notice}. {message}", "alert")
+            notify(notice, message)
+        elif ref in self.silent:
+            self.silent.discard(ref)
+            log(message)
         else:
             self.alert(
                 slug,

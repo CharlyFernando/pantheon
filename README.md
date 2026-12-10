@@ -615,6 +615,7 @@ Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
   los commits de un agente que tengan firmas conocidas.
 - **Esperar sin polling.** En una sesión interactiva `wait` e `inbox`
   corren en segundo plano; un agente lanzado publica y termina.
+  Si la sesión hace reviewer/QA en varios ítems, ejecuta `inbox --agent <su agente> --all` en segundo plano.
 
 ## Estructura del proyecto
 

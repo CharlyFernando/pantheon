@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pantheon import board, store
+from pantheon import board, sessions, store
 
 from env import description, SCRIPT, Env, git, make_repo
 
@@ -91,6 +91,24 @@ class Rules(unittest.TestCase):
 
 class Cli(Env):
     """The command line against a temporary home and real git repos."""
+
+    def test_inbox_agent_finds_free_turns_across_roles_and_repos(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write("\n[agents.ide]\nheadless = false\n")
+        for repo, name, role, agent in ((self.alpha, "A-1", "reviewer", "ide"), (self.beta, "B-1", "qa", "ide"), (self.alpha, "A-2", "reviewer", "other"), (self.alpha, "A-3", "qa", "ide")):
+            self.ok(repo, "init", name)
+            slug = "alpha" if repo == self.alpha else "beta"
+            header, history = store.read(slug, name)
+            header.update(next=role, cast=f"{role}={agent}:m1")
+            if name == "A-3":
+                header["holder"] = sessions.create("ide", role, repo=slug, item=name, model="m1")["id"]
+            store.write(slug, name, header, history)
+        out = self.ok(self.alpha, "inbox", "--agent", "ide", "--all", "--timeout", "1")
+        self.assertIn("join alpha/A-1 --role reviewer --agent ide --model m1", out)
+        self.assertIn("join beta/B-1 --role qa --agent ide --model m1", out)
+        self.assertNotIn("alpha/A-2", out)
+        self.assertNotIn("alpha/A-3", out)
+        self.assertEqual(self.cli(self.alpha, "inbox", "--agent", "other", "--repo", "beta", "--timeout", "0.1", "--interval", "0.01").returncode, 2)
 
     def test_init_fills_the_metadata_from_the_repo(self):
         self.assertEqual(self.ok(self.alpha, "init", "A-1", "--title", "Fix it", "--mr", "7").strip(), "alpha/A-1")

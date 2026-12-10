@@ -840,10 +840,10 @@ def steps_to_open(slug, header, record, found):
 
 
 def cmd_inbox(args):
-    role, record = identity(args, required=False)
+    role, record = (None, None) if args.agent else identity(args, required=False)
     beat = Beat(record)
     deadline = time.monotonic() + args.timeout if args.timeout else None
-    handed = args.handed_to or []
+    handed = (args.handed_to or []) if not args.agent else []
     already = holders(scope(args), handed)
     while True:
         slugs = scope(args)
@@ -852,7 +852,9 @@ def cmd_inbox(args):
         pending = [
             (slug, name, header, history)
             for slug, name, header, history in found
-            if available(header, role, -1, record, history)
+            if (args.agent and agents.parse_cast(header.get("cast", "")).get(header.get("next"), (None,))[0] == args.agent
+                and available(header, header.get("next"), -1, None, history))
+            or (not args.agent and available(header, role, -1, record, history))
             or (f"{slug}/{name}" in current and already.get(f"{slug}/{name}") != current[f"{slug}/{name}"])
             or (role == "orchestrator" and steps_to_open(slug, header, record, found))
         ]
@@ -863,10 +865,14 @@ def cmd_inbox(args):
                 if ready_steps:
                     print(f"steps ready to open: {', '.join(map(str, ready_steps))}")
                 print_item(slug, header, board.last_post(history))
+                if args.agent:
+                    wanted = header["next"]
+                    agent, model = agents.parse_cast(header["cast"])[wanted]
+                    print(f"{permissions.command()} join {slug}/{name} --role {wanted} --agent {agent} --model {model or '<model>'}")
                 print()
             return 0
         if deadline is not None and time.monotonic() >= deadline:
-            print(f"timeout waiting for any item for {role}", file=sys.stderr)
+            print(f"timeout waiting for any item for {args.agent or role}", file=sys.stderr)
             return 2
         beat()
         time.sleep(args.interval)
@@ -1449,6 +1455,7 @@ def parser():
     show.set_defaults(run=cmd_show)
 
     inbox = commands.add_parser("inbox", parents=[common, actor], help="block until any item is yours")
+    inbox.add_argument("--agent", help="wait for any free turn assigned to this agent")
     inbox.add_argument("--handed-to", action="append", choices=board.ROLES)
     inbox.add_argument("--all", action="store_true", help="every repo")
     inbox.add_argument("--timeout", type=float)
