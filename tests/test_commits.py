@@ -262,6 +262,25 @@ notify = {command}
         self.assertEqual(store.git(self.worktree(), "show", "--name-only", "--format=", header["commit"]).strip(), "note.txt")
         self.assertEqual(self.roles(), ["coder", "reviewer"])
 
+    def test_a_deleted_file_can_be_staged_and_the_commit_removes_it(self):
+        path = self.stage("old.txt", "before\n")
+        git(self.worktree(), "add", "old.txt")
+        git(self.worktree(), "commit", "-q", "-m", "before")
+        session = self.join(self.alpha, "coder", "A-1")
+        os.remove(path)
+        self.ok(self.alpha, "post", "A-1", "--session", session, "-m", description("remove"),
+                "--stage", "old.txt", "--commit-message", "chore: drop old.txt")
+        self.assertEqual(self.header()["pending_commit"], json.dumps(["old.txt"]))
+        elios.Elios().tick()
+        header = self.header()
+        self.assertRegex(header["commit"], SHA)
+        self.assertEqual(
+            store.git(self.worktree(), "show", "--name-status", "--format=", header["commit"]).split(),
+            ["D", "old.txt"],
+        )
+        self.assertEqual(store.git(self.worktree(), "ls-files", "--", "old.txt"), "")
+        self.assertFalse(os.path.exists(path))
+
     def test_only_the_named_paths_enter_the_commit(self):
         self.approve()
         self.stage("other.txt")

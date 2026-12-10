@@ -22,7 +22,11 @@ class Failed(Exception):
 
 
 def check_path(worktree, path):
-    """`path` as a file of `worktree` that changed, or ValueError saying why not."""
+    """`path` as a changed file of `worktree`, or ValueError saying why not.
+
+    A tracked file that no longer exists is a change too: the request names it
+    and the commit removes it, which is what `git add -- <path>` stages.
+    """
     if not path or path != path.strip():
         raise ValueError("a staged path cannot be empty or padded with spaces")
     if os.path.isabs(path) or path.startswith("~"):
@@ -33,9 +37,12 @@ def check_path(worktree, path):
     full = os.path.realpath(os.path.join(root, path))
     if not full.startswith(root + os.sep):
         raise ValueError(f"{path}: the path leaves the worktree")
+    status = store.git(worktree, "status", "--porcelain", "--", path) or ""
     if not os.path.lexists(full):
-        raise ValueError(f"{path}: no such file")
-    if not store.git(worktree, "status", "--porcelain", "--", path):
+        if not any("D" in line[:2] for line in status.splitlines()):
+            raise ValueError(f"{path}: no such file")
+        return path
+    if not status:
         raise ValueError(f"{path}: nothing changed there")
     return path
 

@@ -294,8 +294,9 @@ un worktree enlazado (`<checkout principal>/.git/worktrees/<ítem>` queda
 read-only): `git add` falla con `Read-only file system`. No se amplía el
 sandbox. En cambio, ese coder publica el pedido con `--stage` y
 `--commit-message` (`post --stage RUTA [--stage RUTA…] --commit-message TEXTO`):
-las rutas deben ser relativas al worktree, existir y estar cambiadas, sin `-A`,
-`.` ni globs, y el mensaje no puede firmar a un agente. Pantheon guarda el
+las rutas deben ser relativas al worktree y estar cambiadas (un archivo borrado
+también se nombra: el commit lo elimina), sin `-A`, `.` ni globs, y el mensaje
+no puede firmar a un agente. Pantheon guarda el
 pedido en la cabecera del ítem y Elios, que corre fuera del sandbox, hace
 `git add -- <rutas>` y `git commit -m <mensaje>` en el worktree con la
 identidad git del repositorio, sin trailers de agentes. Registra el SHA
