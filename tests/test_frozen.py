@@ -16,7 +16,7 @@ from test_dispatch import FAKE, DispatchEnv
 from pantheon import agents, frozen, permissions, sessions, store
 
 CAST = ["--cast", "coder=fake:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3"]
-CODEX = ["codex", "exec", "--json", "-c", agents.CODEX_NO_ATTRIBUTION]
+CODEX = ["codex", "exec", "--json"]
 
 
 class Frozen(DispatchEnv):
