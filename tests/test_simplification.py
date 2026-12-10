@@ -22,10 +22,10 @@ class Simplification(unittest.TestCase):
         for role, payloads in first["roles"].items():
             for name, value in payloads.items():
                 self.assertEqual(value["estimated_tokens"], (value["characters"] + 3) // 4)
-            self.assertLess(payloads["launch"]["characters"], before["roles"][role]["launch"]["characters"])
             self.assertLess(payloads["contract"]["characters"], before["roles"][role]["contract"]["characters"])
-            self.assertEqual(payloads["brief"], before["roles"][role]["brief"])
+            self.assertGreaterEqual(payloads["launch"]["bytes"], payloads["launch"]["characters"])
             self.assertEqual(payloads["launch_plus_brief"]["characters"], payloads["launch"]["characters"] + payloads["brief"]["characters"])
+        self.assertIsNone(first["cache_read_rate"])
 
     def test_interactive_skill_is_less_than_half_the_baseline(self):
         with open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") as source:

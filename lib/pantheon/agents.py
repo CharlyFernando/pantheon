@@ -59,8 +59,8 @@ BUILTIN = {
         "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "stream-json", "--verbose", "{prompt}"],
     },
     "gentle": {
-        "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
-        "resume": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "--skill", "{skill}", "{prompt}"],
+        "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"],
+        "resume": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"],
     },
     "opencode": {
         "launch": ["opencode", "run", "--session", "{session}", "--model", "{model}", "{prompt}"],

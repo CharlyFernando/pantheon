@@ -95,6 +95,15 @@ class Rules(unittest.TestCase):
         self.assertTrue(board.has_description(header, history))
         self.assertFalse(board.has_description(header, "\n# X\n\n## note · human · 2026-01-01T00:00:00Z\n\nApproved for dispatch. x\n"))
 
+    def test_resumed_role_receives_human_post_correction(self):
+        history = "\n## turn 1 · coder@codex [s-a] → human · 2026-01-01T00:00:00Z\n\nDone\n"
+        history += "\n## turn 2 · human → coder · 2026-01-01T00:01:00Z\n\nCorrect this instruction.\n"
+        self.assertIn("Correct this instruction.", board.notes_since(history, "coder")[0])
+        history += "\n## note · human · 2026-01-01T00:02:00Z\n\nKeep this correction too.\n"
+        brief = board.brief_history(history)
+        self.assertIn("Correct this instruction.", brief)
+        self.assertIn("Keep this correction too.", brief)
+
 
 class Mandate(Env):
     def setUp(self):

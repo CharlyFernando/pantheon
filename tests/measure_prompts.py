@@ -25,7 +25,7 @@ STAMP = "2026-01-01T00:00:00Z"
 
 
 def size(text):
-    return {"characters": len(text), "estimated_tokens": (len(text) + 3) // 4}
+    return {"characters": len(text), "bytes": len(text.encode("utf-8")), "estimated_tokens": (len(text) + 3) // 4}
 
 
 def measure():
@@ -46,7 +46,7 @@ def measure():
             brief = output.getvalue()
             contract = cli.role_contract(role)
             results[role] = {"launch": size(prompt), "brief": size(brief), "contract": size(contract), "launch_plus_brief": size(prompt + brief)}
-    return {"method": "Unicode characters; estimated tokens = ceil(characters/4); fixed paths/session/time; first turn, no commit yet; TOY imported unchanged", "provider_tokens": "NOT MEASURED", "roles": results}
+    return {"method": "UTF-8 bytes and Unicode characters; estimated tokens = ceil(characters/4); fixed paths/session/time; first turn, no commit yet; TOY imported unchanged", "provider_tokens": "NOT MEASURED", "cache_read_rate": None, "roles": results}
 
 
 if __name__ == "__main__":

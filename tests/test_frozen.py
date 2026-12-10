@@ -13,13 +13,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_dispatch import FAKE, DispatchEnv
 
-from pantheon import agents, frozen, permissions, sessions, store
+from pantheon import agents, contracts, dispatch, frozen, permissions, sessions, store
 
 CAST = ["--cast", "coder=fake:m1", "--cast", "reviewer=fake2:m2", "--cast", "qa=fake2:m3"]
 CODEX = ["codex", "exec", "--json"]
 
 
 class Frozen(DispatchEnv):
+    def test_role_prefix_is_frozen_identical_and_hashed(self):
+        self.approve()
+        entry = frozen.load("alpha", "A-1", self.header())["roles"]["coder"]
+        prefix = entry["prefix"]
+        self.assertEqual(entry["prefix_hash"], contracts.digest(prefix))
+        first = dispatch.prompt("alpha", "A-1", "coder", "s-one", self.header(), False, prefix=prefix)
+        second = dispatch.prompt("alpha", "A-2", "coder", "s-two", {"worktree": "/elsewhere"}, True, prefix=prefix)
+        self.assertTrue(first.startswith(prefix))
+        self.assertTrue(second.startswith(prefix))
+        self.assertNotEqual(first[len(prefix):], second[len(prefix):])
+        self.assertIn(contracts.role_contract("coder"), prefix)
+
+    def test_tampered_prefix_hash_is_refused(self):
+        self.approve()
+        spec = frozen.load("alpha", "A-1", self.header())
+        spec["roles"]["coder"]["prefix"] += "changed"
+        self.replace_snapshot(spec)
+        self.assertIn("invalid frozen role prefix or hash", self.cli(self.alpha, "dispatch", "A-1").stderr)
+
     def edit_config(self, old, new):
         with open(self.config, encoding="utf-8") as source:
             text = source.read()
