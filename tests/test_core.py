@@ -92,6 +92,19 @@ class Rules(unittest.TestCase):
 class Cli(Env):
     """The command line against a temporary home and real git repos."""
 
+    def test_inbox_agent_waits_for_pending_commit(self):
+        self.ok(self.alpha, "init", "A-1")
+        header, history = store.read("alpha", "A-1")
+        header.update(next="reviewer", cast="reviewer=ide:m1", pending_commit='["change.py"]')
+        store.write("alpha", "A-1", header, history)
+        args = ("--timeout", "0.1", "--interval", "0.01")
+        self.assertEqual(self.cli(self.alpha, "inbox", "--agent", "ide", *args).returncode, 2)
+        self.assertEqual(self.cli(self.alpha, "inbox", "--role", "reviewer", *args).returncode, 2)
+        header.pop("pending_commit")
+        store.write("alpha", "A-1", header, history)
+        out = self.ok(self.alpha, "inbox", "--agent", "ide", *args)
+        self.assertIn("join alpha/A-1 --role reviewer --agent ide --model m1", out)
+
     def test_inbox_agent_finds_free_turns_across_roles_and_repos(self):
         with open(self.config, "a", encoding="utf-8") as target:
             target.write("\n[agents.ide]\nheadless = false\n")

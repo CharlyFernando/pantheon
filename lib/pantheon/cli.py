@@ -736,7 +736,7 @@ def cmd_post(args):
 
 def available(header, role, after_turn, record, history=""):
     """Whether the turn is `role`'s past `after_turn` and no other live session holds it."""
-    if not board.ready(header, role, after_turn):
+    if header.get("pending_commit") or not board.ready(header, role, after_turn):
         return False
     if record and role == "orchestrator":
         try:
