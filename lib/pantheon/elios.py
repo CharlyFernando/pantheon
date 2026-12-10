@@ -669,12 +669,34 @@ class Elios:
         if answered:
             return self.recover(agent, "respondió a la prueba mínima")
         warning = agents.detect_billing(agent, output)
-        agents.update_unavailable(
-            agent,
-            checked=agents.stamp(),
-            until=warning[1] if warning else "",
-            cause=warning[0] if warning else entry.get("cause", ""),
-        )
+        if warning:
+            agents.update_unavailable(
+                agent, checked=agents.stamp(), until=warning[1], cause=warning[0], probe_error=""
+            )
+            return
+        broken = agents.failure_excerpt(output)
+        cause = "el lanzamiento falla y no es saldo ni cuota" if broken else entry.get("cause", "")
+        agents.update_unavailable(agent, checked=agents.stamp(), until="", cause=cause, probe_error=broken)
+        if broken and broken != entry.get("probe_error"):
+            self.probe_broken(agent, broken)
+
+    def probe_broken(self, agent, error):
+        """Tell, once per distinct error, that `agent` fails for a reason that is not balance or quota."""
+        body = f"{agent} no arranca y no es saldo ni cuota: {error}. Revisá [agents.{agent}]."
+        notify(f"agent {agent} is broken", body)
+        for ref, key in list(self.state["waiting"].items()):
+            if not key.endswith(f"|{agent}"):
+                continue
+            slug, _, name = ref.partition("/")
+            self.alert(
+                slug,
+                name,
+                f"lanzar con {agent}",
+                f"el lanzamiento está roto y no es saldo ni cuota: {error}",
+                "avisarte una sola vez por cada error y seguir esperando; revisá la definición del agente",
+                title=f"{ref}: {agent} is broken",
+                body=body,
+            )
 
     def probe(self, agent, entry):
         """Launch the agent once with a one-word prompt, in an empty directory, with no tools."""

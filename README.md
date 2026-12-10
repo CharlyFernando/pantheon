@@ -314,6 +314,10 @@ Elios revisa todos los boards cada pocos segundos y hace la parte mecánica:
   herramientas) a la hora de liberación o cada `[elios] recheck_minutes` (30),
   y también lo reactiva si otra sesión suya termina bien. Los patrones están
   en `agents.py`, con mensajes documentados y no capturados de una cuenta real.
+- Si la prueba falla por algo que no es saldo ni cuota (un flag inválido, un
+  error de configuración), guarda las últimas líneas en `probe_error` y avisa
+  una sola vez por cada error distinto, diciendo que el lanzamiento está roto;
+  no repite el aviso en cada rechequeo.
 - Cada acción deja una nota `alert` («falló X porque Y; decidí Z; sigo») y un
   aviso de escritorio; `pantheon alerts` las lista.
 - Avisa cuando un turno pasa al humano, cuando un agente debe unirse

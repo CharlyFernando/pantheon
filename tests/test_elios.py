@@ -29,6 +29,14 @@ if os.path.exists(sys.argv[1]):
     raise SystemExit(1)
 print("ok")
 """
+BUSTED = """import os, sys
+with open(sys.argv[2], "a", encoding="utf-8") as count:
+    count.write("run\\n")
+if os.path.exists(sys.argv[1]):
+    print("Error: unknown configuration field commit_attribution for -c/--config")
+    raise SystemExit(1)
+print("ok")
+"""
 NOTIFY = os.path.join(HERE, "fake_notify.py")
 CAST = ("--cast", "coder=fake:m1", "--cast", "reviewer=fake:m2", "--cast", "qa=fake:m3")
 
@@ -78,10 +86,14 @@ launch = [{python}, "-c", "print('You exceeded your current quota, please check 
 
 [agents.flaky]
 launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{self.tmp.name}/flaky.count", "{{prompt}}"]
+
+[agents.busted]
+launch = [{python}, "{self.tmp.name}/busted.py", "{self.tmp.name}/busted.flag", "{self.tmp.name}/busted.count", "{{prompt}}"]
 """
             )
-        with open(os.path.join(self.tmp.name, "flaky.py"), "w", encoding="utf-8") as target:
-            target.write(FLAKY)
+        for script, text in (("flaky.py", FLAKY), ("busted.py", BUSTED)):
+            with open(os.path.join(self.tmp.name, script), "w", encoding="utf-8") as target:
+                target.write(text)
         self.elios_config()
         self.opened(self.alpha, "A-1", "--new-worktree")
         self.addCleanup(self.stop_agents)
@@ -694,6 +706,10 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         watcher.tick()
         self.assertEqual(probes(), 1)
         self.assertIn("flaky", agents.unavailable())
+        entry = agents.unavailable()["flaky"]
+        self.assertIn("Insufficient balance", entry["cause"], "the quota cause is kept")
+        self.assertEqual(entry["until"], "", "the warning named no release time")
+        self.assertFalse(entry.get("probe_error"), "a quota warning is not a broken launch")
         watcher.tick()
         self.assertEqual(probes(), 1, "the next probe waits for the recheck interval")
         self.assertEqual(sessions.every(), [])
@@ -706,12 +722,60 @@ launch = [{python}, "{self.tmp.name}/flaky.py", "{self.tmp.name}/flaky.flag", "{
         self.assertNotIn("flaky", agents.unavailable())
         self.assertEqual(len(sessions.every()), 1)
 
+    def test_a_launch_that_fails_for_another_reason_is_told_once_per_error(self):
+        flag = os.path.join(self.tmp.name, "busted.flag")
+        with open(flag, "w", encoding="utf-8"):
+            pass
+        self.approve("busted:m1")
+        long_ago = sessions.utcnow() - datetime.timedelta(hours=1)
+        agents.mark_unavailable("busted", "Insufficient balance", "", "m1", now=long_ago)
+        watcher = elios.Elios()
+        watcher.tick()
+        entry = agents.unavailable()["busted"]
+        self.assertIn("unknown configuration field commit_attribution", entry["probe_error"])
+        self.assertEqual(entry["until"], "", "a broken launch names no release time")
+        self.assertIn("no es saldo ni cuota", entry["cause"])
+        broken = [line for line in self.told() if line.startswith("agent busted is broken")]
+        self.assertEqual(len(broken), 1, "the broken launch is told once")
+        self.assertIn("no es saldo ni cuota", broken[0])
+        self.assertEqual(len(self.notes("alert")), 1, "the wait on A-1, not the broken launch")
+
+        agents.update_unavailable("busted", checked=agents.stamp(long_ago))
+        watcher.tick()
+        told = [line for line in self.told() if line.startswith("agent busted is broken")]
+        self.assertEqual(len(told), 1, "the same error is not told again")
+        self.assertEqual(len(self.notes("alert")), 1)
+
+        agents.update_unavailable("busted", checked=agents.stamp(long_ago), probe_error="otro error")
+        watcher.tick()
+        told = [line for line in self.told() if line.startswith("agent busted is broken")]
+        self.assertEqual(len(told), 2, "a distinct error is told")
+        self.assertEqual(len(self.notes("alert")), 2)
+        self.assertIn("no es saldo ni cuota", " ".join(told))
+
+        os.remove(flag)
+        agents.update_unavailable("busted", checked=agents.stamp(long_ago))
+        watcher.tick()
+        self.wait_children()
+        self.assertNotIn("busted", agents.unavailable(), "it answers and is available again")
+        self.assertIn("busted is available", " ".join(self.told()))
+
     def test_the_release_time_of_a_warning_is_read_and_waited_for(self):
         now = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
         self.assertEqual(agents.release_time("Claude AI usage limit reached|1796299200", now), "2026-12-03T12:00:00Z")
         self.assertEqual(agents.release_time("quota hit, try again in 2 hours", now), "2026-12-03T14:00:00Z")
         self.assertEqual(agents.release_time("resets 2026-12-04T01:30:00Z", now), "2026-12-04T01:30:00Z")
         self.assertEqual(agents.release_time("nothing here", now), "")
+        local = now.astimezone()
+        self.assertEqual(
+            agents.release_time("You've hit your usage limit. try again at Dec 10th, 2026 9:10 AM", now),
+            agents.stamp(local.replace(year=2026, month=12, day=10, hour=9, minute=10, second=0, microsecond=0)),
+            "the dated warning is read in the local time, like the clock-only one",
+        )
+        self.assertEqual(
+            agents.release_time("try again at Dec 10th, 2026 9:10 PM", now),
+            agents.stamp(local.replace(year=2026, month=12, day=10, hour=21, minute=10, second=0, microsecond=0)),
+        )
         entry = {"since": "2026-12-03T10:00:00Z", "until": "2026-12-03T14:00:00Z", "checked": "2026-12-03T10:00:00Z"}
         self.assertFalse(agents.probe_due(entry, 30, now))
         self.assertTrue(agents.probe_due(entry, 30, now + datetime.timedelta(hours=3)))
