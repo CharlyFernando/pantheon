@@ -284,11 +284,8 @@ el worktree y el home de Pantheon (boards y sesiones) como únicas raíces
 escribibles; `danger-full-access` (o `--yolo`, `--dangerously-bypass…`) se
 rechaza por defecto y como override de una plantilla.
 
-**Limitación conocida:** Codex como coder no puede commitear en un worktree con
-workspace-write. Por decisión humana no se abre el sandbox ni se añaden raíces de
-git, y Codex no se usa como coder hasta que Pantheon haga el commit por el agente
-(plan aparte). Reviewer y QA de Codex siguen en `workspace-write`.
-`tests/sandbox_commit_demo.py` queda como comprobación manual.
+Codex como coder puede hacer commits en un worktree con `workspace-write`.
+`tests/sandbox_commit_demo.py` permite comprobarlo manualmente con un sandbox real.
 Los permisos protegen contra errores, no contra un agente malicioso: todos usan
 el mismo usuario.
 
