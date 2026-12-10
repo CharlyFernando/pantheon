@@ -299,25 +299,29 @@ def has_description(header, history):
 
 
 def notes_since(history, role):
-    """The instruction notes written after the last turn of `role`, oldest first."""
+    """Human and orchestrator instructions since the role's last turn, oldest first."""
     sections = SECTIONS.split(history)
     turn = re.compile(r"## turn \d+ · " + re.escape(role) + r"(?:@| )")
     last = max((index for index, section in enumerate(sections) if turn.match(section)), default=-1)
-    return [section for index, section in instructions(history) if index > last]
+    notes = dict(instructions(history))
+    external_turn = re.compile(r"## turn \d+ · (?:human|orchestrator)(?:@| )")
+    return [section.rstrip() for index, section in enumerate(sections)
+            if index > last and (index in notes or external_turn.match(section))]
 
 
 def brief_history(history):
-    """Keep the task note of the human or the orchestrator and the latest turn description of each role."""
+    """Keep instructions and human decisions, plus the latest turn of every agent role."""
     latest = {}
-    task = []
     notes = dict(instructions(history))
-    for index, section in enumerate(SECTIONS.split(history)):
+    sections = SECTIONS.split(history)
+    for index, section in enumerate(sections):
         match = re.match(r"## turn \d+ · (\w+)(?:@| )", section)
         if match:
-            latest[match.group(1)] = section.rstrip()
-        elif not task and index in notes:
-            task.append(section.rstrip())
-    return "\n\n".join(task + list(latest.values())) + "\n"
+            latest[match.group(1)] = index
+    human_turn = re.compile(r"## turn \d+ · (?:human|orchestrator)(?:@| )")
+    kept = [section.rstrip() for index, section in enumerate(sections)
+            if index in notes or index in latest.values() or human_turn.match(section)]
+    return "\n\n".join(kept) + "\n"
 
 
 def apply_post(

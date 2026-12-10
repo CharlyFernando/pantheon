@@ -19,6 +19,7 @@ from . import (
     batch,
     board,
     commits,
+    contracts,
     dashboard,
     dispatch,
     elios,
@@ -68,15 +69,7 @@ def identity(args, required=True):
 
 def role_contract(role):
     """The contract of `role`; an agent's also carries the common rules."""
-    try:
-        with open(os.path.join(ROLES_DIR, f"{role}.md"), encoding="utf-8") as source:
-            contract = source.read().strip()
-    except FileNotFoundError:
-        return ""
-    if role == "human":
-        return contract
-    with open(COMMON_RULES, encoding="utf-8") as source:
-        return f"{contract}\n\n{source.read().strip()}"
+    return contracts.role_contract(role)
 
 
 def resolve(ref, explicit_repo=None):
@@ -149,7 +142,7 @@ def text_of(args):
     return getattr(args, "message", None) or ""
 
 
-def plan_context(slug, header):
+def plan_context(slug, header, brief=False):
     """The plan an item belongs to, as text printed with the item, or ""."""
     if header.get("kind") == "plan":
         if header.get("plan_version", "0") == "0":
@@ -173,7 +166,7 @@ def plan_context(slug, header):
         opened = header.get("plan_version", "")
         if opened and opened != version:
             lines.append(f"This item was opened at plan v{opened}.")
-    lines.append(text)
+    lines.append(plans.brief_context(text, int(step)) if brief and step.isdigit() else text)
     return "\n".join(lines) + "\n"
 
 
@@ -1294,7 +1287,7 @@ def cmd_show(args):
             "header": header,
             "history": board.brief_history(history) if args.brief else history,
         }
-        context = plan_context(slug, header)
+        context = plan_context(slug, header, brief=args.brief)
         if context:
             payload["plan_context"] = context
         if args.brief and header.get("commit"):
@@ -1312,7 +1305,7 @@ def cmd_show(args):
             cwd=header.get("worktree") or store.main_checkout(slug), capture_output=True, text=True,
         )
         print(result.stdout if result.returncode == 0 else result.stderr, end="")
-    context = plan_context(slug, header)
+    context = plan_context(slug, header, brief=args.brief)
     if context:
         print()
         print(context, end="")

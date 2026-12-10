@@ -467,6 +467,19 @@ y `ceil(caracteres/4)`, por separado para lanzamiento, brief y contrato;
 Es el primer turno, sin commit todavía: no incluye un `git show --stat`.
 Los tokens reales de proveedor **no están medidos**: corresponden a PLAN-V03.
 
+Los lanzamientos nuevos incorporan el contrato íntegro en un prefijo UTF-8
+congelado por aprobación; cada intento guarda su versión, SHA-256 y tamaño
+del prompt en bytes. El resto del prompt contiene los datos del turno y, para
+un paso, el contexto breve de su plan. Una conversación solo se reanuda con
+el mismo hash de prefijo. Al renovar los contratos se incrementa la versión
+en `contracts.py` y una aprobación nueva congela el texto actualizado. Los
+snapshots anteriores que no contienen prefijo necesitan una nueva aprobación.
+El template integrado de gentle no carga la skill redundante; otros templates
+aprobados y las instrucciones superiores del harness pueden seguir cargándola.
+El informe local incluye bytes, estimaciones y tasa de lecturas de caché `null`:
+no sustituye una comparación real con el mismo trabajo y modelo del paso 1.
+Un prefijo idéntico no garantiza un acierto de caché del proveedor.
+
 ## Referencia de comandos
 
 | Comando | Descripción |
