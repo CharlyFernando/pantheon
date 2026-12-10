@@ -472,11 +472,11 @@ class RolePermissions(DispatchEnv):
             self.assertEqual(template[template.index("--settings") + 1], "{settings}")
         for builtin in ("launch", "resume"):
             template = agents.definition("codex")[builtin]
-            self.assertIn(agents.CODEX_NO_ATTRIBUTION, template)
+            self.assertNotIn("commit_attribution", " ".join(template), "codex 0.175 rejects that -c field")
 
     def test_a_derived_codex_resume_uses_overrides_instead_of_exec_only_options(self):
         launch = [
-            "env", "CODEX_HOME=/x", "codex", "exec", "--json", "--skip-git-repo-check", "-c", agents.CODEX_NO_ATTRIBUTION,
+            "env", "CODEX_HOME=/x", "codex", "exec", "--json", "--skip-git-repo-check", "-c", 'model_reasoning_effort="high"',
             "--sandbox", "{sandbox}", "--add-dir", "{board}", "--model", "{model}", "{prompt}",
         ]
         resume = agents.derive_resume(launch)
@@ -484,7 +484,7 @@ class RolePermissions(DispatchEnv):
             resume,
             [
                 "env", "CODEX_HOME=/x", "codex", "exec", "resume", "{session}", "--json", "--skip-git-repo-check",
-                "-c", agents.CODEX_NO_ATTRIBUTION, "-c", 'sandbox_mode="{sandbox}"', "-c", "{writable}",
+                "-c", 'model_reasoning_effort="high"', "-c", 'sandbox_mode="{sandbox}"', "-c", "{writable}",
                 "--model", "{model}", "{prompt}",
             ],
         )

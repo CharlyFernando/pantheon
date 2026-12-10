@@ -23,7 +23,9 @@ before it. `headless = false` marks an agent that only a
 human joins from its own interface; `enabled = false` keeps an agent out of
 any cast.
 
-`CODEX_NO_ATTRIBUTION` keeps Codex from signing a commit. The settings
+No template carries an attribution override: the rule against agent
+signatures is applied by `authorship.py` when publishing. Codex 0.175 rejects
+`commit_attribution` as a `-c` field, so its templates add none. The settings
 generated for Claude (permissions.py) carry the empty attribution that keeps
 it from signing commits and PRs.
 
@@ -43,7 +45,6 @@ from . import board, store
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-CODEX_NO_ATTRIBUTION = 'commit_attribution=""'
 SANDBOX_OVERRIDE = 'sandbox_mode="{sandbox}"'
 
 BUILTIN = {
@@ -61,11 +62,11 @@ BUILTIN = {
     "codex": {
         "enabled": False,
         "launch": [
-            "codex", "exec", "--json", "-c", CODEX_NO_ATTRIBUTION, "--sandbox", "{sandbox}", "--add-dir", "{board}",
+            "codex", "exec", "--json", "--sandbox", "{sandbox}", "--add-dir", "{board}",
             "--model", "{model}", "{prompt}",
         ],
         "resume": [
-            "codex", "exec", "resume", "--json", "-c", CODEX_NO_ATTRIBUTION, "-c", SANDBOX_OVERRIDE, "-c", "{writable}",
+            "codex", "exec", "resume", "--json", "-c", SANDBOX_OVERRIDE, "-c", "{writable}",
             "--model", "{model}", "{session}", "{prompt}",
         ],
     },
@@ -278,9 +279,11 @@ def state_path():
     """`<home>/agents-state.json`: the agents that ran out of balance or quota, never the user's config.
 
     Each entry holds `since`, `cause`, `until` (when the warning said the
-    agent frees up, or ""), `model` and `checked`. Elios marks an agent after
-    an attempt ended with a billing, balance, quota or usage-limit warning in
-    its log; clears it when it answers a probe, when `until` passes, or when
+    agent frees up, or ""), `model`, `checked` and `probe_error` (the last
+    lines its last probe wrote, when it failed for a reason that is not
+    balance or quota, else ""). Elios marks an agent after an attempt ended
+    with a billing, balance, quota or usage-limit warning in its log; clears
+    it when it answers a probe, when `until` passes, or when
     another session of the agent ends well. `dispatch` launches nothing to a
     marked agent. The wordings are the documented ones of each tool, not
     captured from a real account: one that is missing here shows up as a plain
@@ -341,6 +344,18 @@ def probe_due(entry, recheck_minutes, now=None):
     return checked is None or (now - checked).total_seconds() >= float(recheck_minutes) * 60
 
 
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def clock_hour(hour, minute, meridiem):
+    """The 24-hour clock of `hour`, `minute` and an am/pm `meridiem`, or None when it is not one."""
+    if meridiem == "pm" and hour < 12:
+        hour += 12
+    elif meridiem == "am" and hour == 12:
+        hour = 0
+    return None if hour > 23 or minute > 59 else hour
+
+
 def release_time(text, now=None):
     """The moment a warning says the agent frees up, as a stamp, or ""."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -354,15 +369,34 @@ def release_time(text, now=None):
     if relative:
         seconds = int(relative.group(1)) * (3600 if relative.group(2).lower().startswith("h") else 60)
         return stamp(now + datetime.timedelta(seconds=seconds))
+    dated = re.search(
+        r"(?:try again|retry|resets?|available again)(?: at)?\s+(" + "|".join(MONTHS) + r")[a-z]*\.?\s+"
+        r"(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)?\b",
+        text,
+        re.I,
+    )
+    if dated:
+        minute = int(dated.group(5) or 0)
+        hour = clock_hour(int(dated.group(4)), minute, (dated.group(6) or "").lower())
+        if hour is not None:
+            try:
+                local = now.astimezone().replace(
+                    year=int(dated.group(3)),
+                    month=MONTHS.index(dated.group(1).lower()[:3]) + 1,
+                    day=int(dated.group(2)),
+                    hour=hour,
+                    minute=minute,
+                    second=0,
+                    microsecond=0,
+                )
+            except ValueError:
+                return ""
+            return stamp(local.astimezone(datetime.timezone.utc))
     clock = re.search(r"(?:try again|retry|resets?|available again)(?: at)? (\d{1,2})(?::(\d{2}))?\s*([ap]m)?\b", text, re.I)
     if clock:
-        hour, minute = int(clock.group(1)), int(clock.group(2) or 0)
-        meridiem = (clock.group(3) or "").lower()
-        if meridiem == "pm" and hour < 12:
-            hour += 12
-        elif meridiem == "am" and hour == 12:
-            hour = 0
-        if hour < 24 and minute < 60:
+        minute = int(clock.group(2) or 0)
+        hour = clock_hour(int(clock.group(1)), minute, (clock.group(3) or "").lower())
+        if hour is not None:
             local = now.astimezone().replace(hour=hour, minute=minute, second=0, microsecond=0)
             if local <= now.astimezone():
                 local += datetime.timedelta(days=1)
@@ -377,6 +411,12 @@ def detect_billing(agent, text, now=None):
         if any(re.search(pattern, line, re.I) for pattern in patterns):
             return line.strip()[:EXCERPT], release_time(line, now) or release_time(text, now)
     return None
+
+
+def failure_excerpt(text, lines=3):
+    """The last `lines` non-empty lines an attempt wrote, as one excerpt, or ""."""
+    kept = [line.strip()[:EXCERPT] for line in text.splitlines() if line.strip()]
+    return " | ".join(kept[-lines:])
 
 
 def read_log(path, offset=0):
