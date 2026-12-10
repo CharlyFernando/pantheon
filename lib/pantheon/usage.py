@@ -698,7 +698,13 @@ def plan_of(entry, headers):
 
 
 def state_of(header):
-    """`passed`, `failed`, `abandoned` (the flow ended without either) or `open`."""
+    """`passed`, `failed`, `abandoned` or `open`; only a closed item has `next` human.
+
+    A verdict alone does not close an item: a flow that returned it to a role keeps
+    it `open`, so an item the human resumed leaves the closed cohort again.
+    """
+    if header.get("next") != "human":
+        return "open"
     verdict = header.get("verdict", "")
     if verdict == "PASSED":
         return "passed"

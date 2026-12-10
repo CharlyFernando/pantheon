@@ -375,10 +375,12 @@ comparable.
 
 `rounds` usa la ronda del ítem (`round`) y `retries` cuenta los intentos
 repetidos de un mismo rol dentro del ítem, no los reintentos de Elios ni
-las rondas de revisión. `abandoned` es un ítem con veredicto
-`NEEDS_DECISION`: su gasto se incluye en la cohorte y se separa en
-`unsuccessful_spend`, y vuelve a `open` si el humano lo reanuda, así que
-no es un cierre definitivo. `groups[].attempts` cuenta el intento una vez
+las rondas de revisión. Un ítem está cerrado solo cuando el flujo lo dejó
+en `next: human`: `passed` con `PASSED`, `failed` con `FAILED` y
+`abandoned` con `NEEDS_DECISION`. Con cualquier otro `next` el ítem es
+`open`, tenga el veredicto que tenga, así que el gasto de un ítem que el
+humano reanudó no se separa en `unsuccessful_spend` ni forma cohorte.
+`groups[].attempts` cuenta el intento una vez
 en cada grupo `agent:model`: un intento con `by_model` de dos modelos
 aparece en dos grupos, mientras `items[].attempts` lo cuenta una sola vez.
 Un `cost` es

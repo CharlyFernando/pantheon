@@ -215,6 +215,21 @@ class UsageReport(Env):
         self.assertEqual(record["attempts"], 1)
         self.assertEqual(len(report["groups"]), 1)
 
+    def test_an_item_the_human_resumed_is_open_and_out_of_the_cohort(self):
+        for name, verdict in (("A", "NEEDS_DECISION"), ("B", "FAILED")):
+            header = board.new_item(name, "alpha", f"Item {name}", 3, plan="P")
+            header["verdict"] = verdict
+            header["next"] = "coder"
+            store.write("alpha", name, header, "")
+        for name in ("A", "B"):
+            self.filled(name, "coder", "claude-sonnet-5-5", [
+                entry("2026-12-07", input=1_000_000, output=0, cache_read=0),
+            ])
+        report = usage.report(["alpha"], plan="P")
+        states = {record["item"]: record["state"] for record in report["items"]}
+        self.assertEqual(states, {"alpha/A": "open", "alpha/B": "open"})
+        self.assertEqual(report["cohorts"], [])
+
     def test_cohort_publishes_cost_per_passed_rates_and_failed_spend_apart(self):
         self.item("A", plan="P", verdict="PASSED", rounds=2)
         self.item("B", plan="P", verdict="FAILED", rounds=1)
