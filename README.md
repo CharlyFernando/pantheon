@@ -242,7 +242,7 @@ pantheon revoke TASK-42        # retira la aprobación
 - En cada ronda el agente retoma su propia conversación, si su CLI lo
   permite, y conserva el contexto de las rondas anteriores.
 - La salida de cada agente queda en `~/.local/share/pantheon/logs/`.
-  Las notas nuevas del humano/orquestador llegan en el próximo prompt.
+  Las notas nuevas del humano/orquestador llegan con `show --brief`.
   El agente guarda su post en `<home>/notes/<sesión>.md`, fuera del worktree,
   publica y termina; no hace join, wait ni inbox.
 - Los agentes con interfaz propia (como un IDE) no se lanzan: Pantheon
