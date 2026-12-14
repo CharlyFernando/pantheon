@@ -169,7 +169,8 @@ def attempt_of(header):
 def launchable(slug, ref, header, tried, notify_only):
     """Whether the turn is approved, an agent's, free, not tried yet, and its commit exists."""
     return bool(
-        slug not in notify_only
+        not header.get("closed")
+        and slug not in notify_only
         and header.get("approved")
         and header.get("next") in agents.parse_cast(header.get("cast", ""))
         and not header.get("pending_commit")
@@ -363,6 +364,8 @@ class Elios:
         found = store.items(store.repos())
         notify_only = settings()["notify_only"]
         for slug, name, header, history in found:
+            if header.get("closed"):
+                continue
             self.guarded(f"turn of {slug}/{name}", self.tell_turn, f"{slug}/{name}", header, history)
             if slug in notify_only:
                 self.guarded(f"agent turn of {slug}/{name}", self.tell_agent_turn, f"{slug}/{name}", header)
@@ -389,7 +392,7 @@ class Elios:
             return
         with store.locked(slug):
             current, history = store.read(slug, name)
-            if current.get("holder") != holder or sessions.holder_alive(current):
+            if current.get("closed") or current.get("holder") != holder or sessions.holder_alive(current):
                 return
             record = sessions.load(holder)
             died = bool(record and record.get("mode") == "headless" and record.get("state") == "died")
@@ -502,6 +505,7 @@ class Elios:
         """
         with store.locked(slug):
             header, history = store.read(slug, name)
+            board.check_open(header)
             operator = "orchestrator" if orchestrator.mandate_of(slug, header) else "human"
             who = "orquestador" if operator == "orchestrator" else "humano"
             if header.get("next") in ("human", "orchestrator") or header.get("holder"):
@@ -653,6 +657,8 @@ class Elios:
             self.wait_for_agent(slug, name, header, e)
             return
         except (dispatch.Refused, ValueError, OSError) as e:
+            if store.read(slug, name)[0].get("closed"):
+                return
             self.state["tried"][ref] = attempt_of(header)
             self.state["waiting"].pop(ref, None)
             self.state["waiting_order"].pop(ref, None)
@@ -696,9 +702,11 @@ class Elios:
 
     def queue_turn(self, slug, name, header, notify_only):
         ref = f"{slug}/{name}"
-        if not header.get("holder") and launchable(slug, ref, header, self.state["tried"], notify_only):
-            agent = agents.parse_cast(header["cast"])[header["next"]][0]
-            self.enqueue(ref, header, agent)
+        with store.locked(slug):
+            header, _ = store.read(slug, name)
+            if not header.get("holder") and launchable(slug, ref, header, self.state["tried"], notify_only):
+                agent = agents.parse_cast(header["cast"])[header["next"]][0]
+                self.enqueue(ref, header, agent)
 
     def clean_waiting(self):
         current = {f"{slug}/{name}": header for slug, name, header, _ in store.items(store.repos())}
@@ -709,7 +717,7 @@ class Elios:
             except ValueError:
                 cast = {}
             agent = cast.get(header.get("next"), ("",))[0]
-            if not header.get("approved") or not agent or key != f"{attempt_of(header)}|{agent}":
+            if header.get("closed") or not header.get("approved") or not agent or key != f"{attempt_of(header)}|{agent}":
                 self.state["waiting"].pop(ref, None)
                 self.state["waiting_order"].pop(ref, None)
 

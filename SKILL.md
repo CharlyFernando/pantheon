@@ -125,3 +125,6 @@ Si te lanzaron sin interfaz, no hagas join ni esperes: publica y termina;
 Pantheon te relanza. Los contratos contienen ese cierre único.
 
 Checks: `python3 -I ~/.agents/skills/pantheon/tests/run.py`.
+
+El humano cierra ítems o planes con `close ITEM [ITEM ...] --reason done|superseded|abandoned [-m TEXTO]`; `done` satisface dependencias.
+`list --closed` muestra los cerrados; detener sesiones activas y resolver commits pendientes antes de cerrar.

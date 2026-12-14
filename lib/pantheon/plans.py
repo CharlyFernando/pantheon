@@ -182,12 +182,14 @@ def read_steps(value):
 
 def finished(header):
     """Whether an item ran its whole flow and ended with a positive verdict."""
+    if header.get("closed"):
+        return header["closed"] == "done"
     return (
         header.get("next") == "human"
         and header.get("verdict") in ("APPROVED", "PASSED")
         and header.get("reason", "") == ""
         and header.get("kind", "change") == "change"
-    ) or header.get("state") == "merged"
+    )
 
 
 def step_items(plan_name, items):

@@ -125,6 +125,8 @@ def guard_turn(header, args):
 
 def item_state(header):
     """The lifecycle state of an item: `finished`, `approved`, `draft` or `active`."""
+    if header.get("closed"):
+        return "closed"
     if plans.finished(header):
         return "finished"
     if header.get("kind") == "plan":
@@ -277,6 +279,7 @@ def open_item(args, slug, common, role, record):
                 plan_header, _ = store.read(slug, args.plan)
             except (OSError, ValueError) as e:
                 raise Failure(f"no plan {slug}/{args.plan}") from e
+            board.check_open(plan_header)
             if plan_header.get("kind") != "plan":
                 raise Failure(f"{args.plan} is not a plan")
             if not board.plan_approved(plan_header):
@@ -382,6 +385,29 @@ def human_only(command):
         raise Failure(f"{command} is the human's; an agent session cannot run it")
 
 
+def cmd_close(args):
+    human_only("close")
+    failed = False
+    for ref in args.items:
+        try:
+            slug, item = resolve(ref, args.repo)
+            with store.locked(slug):
+                header, history = read_existing(slug, item)
+                holder = sessions.holder_alive(header)
+                attempt = dispatch.running_attempt(slug, item)
+                if holder or attempt or header.get("pending_commit"):
+                    raise Failure(f"{slug}/{item} has a live holder, running attempt or pending_commit; stop the running agent, use `leave SESSION` for its holder, and let Elios settle pending commits")
+                header.pop("closed", None)
+                header, history = board.apply_note(header, history, "human", f"Closed: {args.reason}" + (f"\n\n{args.message}" if args.message else ""))
+                header["closed"] = args.reason
+                store.write(slug, item, header, history)
+            print(f"closed {slug}/{item}: {args.reason}")
+        except (Failure, ValueError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
 def cmd_approve(args):
     slug, item = resolve(args.item, args.repo)
     role, record = acting(args)
@@ -393,6 +419,7 @@ def cmd_approve(args):
         raise Failure("approve is the human's, or an orchestrator's inside its mandate")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         guard_turn(header, args)
         if not board.has_description(header, history):
             raise Failure(
@@ -449,6 +476,7 @@ def approve_mandate(args, slug, item):
         raise Failure("--cast and --dispatch approve an item; a mandate approves a plan")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         guard_turn(header, args)
         if header.get("kind") != "plan":
             raise Failure(f"{item} is not a plan: --orchestrator and --cast-rule approve a plan")
@@ -494,6 +522,7 @@ def cmd_revoke(args):
     slug, item = resolve(args.item, args.repo)
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         guard_turn(header, args)
         header["approved"] = ""
         header["approval"] = ""
@@ -516,6 +545,7 @@ def cmd_dispatch(args):
     slug, item = resolve(args.item, args.repo)
     with store.locked(slug):
         header, _ = read_existing(slug, item)
+        board.check_open(header)
         guard_turn(header, args)
     return dispatch_one(slug, item, args.dry_run, expect_turn=getattr(args, "expect_turn", None))
 
@@ -577,6 +607,7 @@ def cmd_plan(args):
         raise Failure(f"plans are written by {', '.join(board.PLAN_WRITERS)}")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         try:
             header = board.apply_plan(
                 header,
@@ -667,6 +698,7 @@ def cmd_post(args):
         refuse_attribution(slug, item, args.commit)
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         guard_turn(header, args)
         before = dict(header)
         try:
@@ -776,6 +808,7 @@ def cmd_note(args):
         raise Failure(f"a {args.key} note is the human's")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         guard_turn(header, args)
         try:
             if role == "orchestrator":
@@ -812,6 +845,8 @@ def cmd_wait(args):
             header, history = store.read(slug, item)
         except (OSError, ValueError):
             header, history = {}, ""
+        if header.get("closed"):
+            raise Failure(f"{slug}/{item} is closed: {header['closed']}")
         if header and available(header, role, args.after_turn, record, history):
             print_item(slug, header, board.last_post(history))
             return 0
@@ -833,7 +868,7 @@ def holders(slugs, roles):
 
 def steps_to_open(slug, header, record, found):
     """The ready steps of a plan whose mandate names `record` (any mandate plan without a session)."""
-    if header.get("kind") != "plan" or not orchestrator.mandate_of(slug, header):
+    if header.get("closed") or header.get("kind") != "plan" or not orchestrator.mandate_of(slug, header):
         return []
     if record and not orchestrator.named(header, record):
         return []
@@ -908,7 +943,7 @@ def live_session(agent, role, slug, item, model):
 def cmd_join(args):
     if args.item:
         slug, item = resolve(args.item, args.repo)
-        read_existing(slug, item)
+        board.check_open(read_existing(slug, item)[0])
     else:
         slug, _ = store.current_repo(args.repo)
         item = None
@@ -935,6 +970,7 @@ def cmd_join(args):
             take(slug, item, args.role, record)
             state = f"holding {slug}/{item}"
         except Failure as e:
+            board.check_open(read_existing(slug, item)[0])
             state = f"waiting on {slug}/{item}: {e}"
     print(f"session {record['id']} · {board.signature(args.role, args.agent)} · {state}")
     print(f"pass --session {record['id']} to every command")
@@ -1091,9 +1127,11 @@ def cmd_list(args):
     shown = [
         (slug, name, h, history)
         for slug, name, h, history in store.items(scope(args), warn=True)
-        if not args.role or h.get("next") == args.role
+        if (not args.role or h.get("next") == args.role)
+        and (not args.closed or h.get("closed"))
+        and (args.all or args.closed or not h.get("closed"))
     ]
-    hidden = [] if args.all else [(slug, name) for slug, name, h, _ in shown if plans.finished(h)]
+    hidden = [] if args.all or args.closed else [(slug, name) for slug, name, h, _ in shown if plans.finished(h)]
     records = [
         {
             "item": f"{slug}/{name}",
@@ -1101,7 +1139,8 @@ def cmd_list(args):
             "name": name,
             "title": h.get("title", ""),
             "turn": h.get("turn", ""),
-            "next": h.get("next", ""),
+            "next": h.get("closed") or h.get("next", ""),
+            "closed": h.get("closed", ""),
             "holder": holder_cell(h),
             "verdict": h.get("verdict", ""),
             "mr": delivered_cell(h, history),
@@ -1168,6 +1207,7 @@ def mandate_action(args, action):
         raise Failure(f"{args.command} is an action of the orchestrator's mandate")
     with store.locked(slug):
         header, history = read_existing(slug, item)
+        board.check_open(header)
         try:
             plan_header = orchestrator.require(slug, header, record)
             header, alert, refused = action(plan_header, header, history)
@@ -1330,6 +1370,8 @@ def cmd_ready(args):
         targets = [(s, n, h) for s, n, h, _ in store.items(scope(args)) if h.get("kind") == "plan"]
     plans_data = []
     for slug, name, header in targets:
+        if header.get("closed"):
+            continue
         state = "approved" if board.plan_approved(header) else "not approved"
         try:
             titles = {n: t for n, (t, _) in plans.parse_steps(store.read_plan(slug, name)).items()}
@@ -1420,6 +1462,12 @@ def parser():
     init.add_argument("--flow", help="roles in order, e.g. coder,reviewer (default: coder,reviewer,qa; plans planner,reviewer)")
     init.set_defaults(run=cmd_init)
 
+    close = commands.add_parser("close", parents=[common], help="close items with a reason")
+    close.add_argument("items", nargs="+")
+    close.add_argument("--reason", required=True, choices=("done", "superseded", "abandoned"))
+    close.add_argument("-m", "--message")
+    close.set_defaults(run=cmd_close)
+
     plan = commands.add_parser("plan", parents=[common, actor], help="write or revise a plan's text")
     plan.add_argument("item")
     plan.add_argument("--file", required=True)
@@ -1467,6 +1515,7 @@ def parser():
     listing = commands.add_parser("list", parents=[common], help="every item's turn without waiting")
     listing.add_argument("--role", choices=board.ROLES)
     listing.add_argument("--all", action="store_true", help="every repo, and the finished items it hides otherwise")
+    listing.add_argument("--closed", action="store_true", help="show only closed items")
     listing.add_argument("--json", action="store_true", help="print the result as JSON with schema: 1")
     listing.set_defaults(run=cmd_list)
 

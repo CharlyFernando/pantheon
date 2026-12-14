@@ -145,6 +145,10 @@ def plan(slug, item):
     """(role, agent, model, spec, header) for the turn to dispatch, or Refused."""
     sessions.settle_all()
     header, _ = store.read(slug, item)
+    try:
+        board.check_open(header)
+    except ValueError as e:
+        raise Refused(str(e)) from e
     if not header.get("approved"):
         raise Refused(f"{slug}/{item} is not approved: the human runs `approve {slug}/{item} --cast …` first")
     role = header.get("next", "")

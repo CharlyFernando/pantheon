@@ -491,6 +491,7 @@ Un prefijo idéntico no garantiza un acierto de caché del proveedor.
 | `plan PLAN --file F` | Escribe o revisa el texto de un plan |
 | `post ITEM` | Publica un turno (`--commit`, `--stage`/`--commit-message`, `--verdict`, `--findings`) |
 | `note ITEM` | Añade una nota sin consumir el turno |
+| `close ITEM [ITEM ...] --reason done\|superseded\|abandoned` | Cierra ítems o planes con motivo y nota opcional `-m TEXTO` |
 | `wait ITEM` | Bloquea hasta que el turno sea propio |
 | `inbox` | Bloquea hasta que cualquier ítem requiera al rol |
 | `show ITEM` | Muestra un ítem con su historial |
@@ -519,6 +520,15 @@ que no escriben ni asientan sesiones. `list --json` añade `state` por ítem y
 `list --json --all` incluye los terminados. Las escrituras del humano
 (`post --role human`, `approve`, `revoke`, `note` y `dispatch`) aceptan
 `--expect-turn N` y se rechazan sin efectos si el turno cambió.
+
+El humano cierra ítems y planes con `close`; `done` satisface dependencias,
+mientras que `superseded` y `abandoned` las bloquean. El cierre no modifica el
+veredicto ni ejecuta operaciones Git. Un holder vivo, intento en ejecución o
+commit pendiente impide el cierre: detén el agente, usa `leave SESSION` para
+liberar su sesión y deja que Elios resuelva el commit pendiente. Con varios
+ítems se informan los errores sin impedir el cierre de los demás. Repetir el
+comando corrige el motivo. `list --closed` muestra solo cerrados y `list --all`
+los incluye; `show` conserva el historial.
 
 Un ítem se referencia como `ITEM` dentro de su repositorio o como
 `repo/ITEM` desde cualquier lugar. `pantheon <comando> --help` documenta

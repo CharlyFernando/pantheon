@@ -219,12 +219,18 @@ def next_role(header, role, wanted, verdict, findings, history="", operator="hum
     return computed, ""
 
 
+def check_open(header):
+    if header.get("closed"):
+        raise ValueError(f"{header.get('item', 'item')} is closed: {header['closed']}")
+
+
 def check_claim(header, role, session_id, live_holder, model=None, history="", aliases=None):
     """Refuse a session acting on an item that is not its turn, that another live session holds,
     or whose coder ran the same model.
 
     `live_holder` is the id of the live session holding the item, or "".
     """
+    check_open(header)
     if role == "human":
         return
     if header.get("next") != role:
@@ -443,6 +449,7 @@ def apply_note(header, history, role, text, now=None, agent=None, session_id=Non
 
     A `key` (`alert`, `crash`) ends the title: `## note · elios · STAMP · alert`.
     """
+    check_open(header)
     if not text.strip():
         raise ValueError("a note needs text")
     header = dict(header)
@@ -493,7 +500,7 @@ def ready(header, role, after_turn):
         turn = int(header.get("turn", "0"))
     except ValueError:
         return False
-    return header.get("next") == role and turn > after_turn
+    return not header.get("closed") and header.get("next") == role and turn > after_turn
 
 
 def last_post(history):
