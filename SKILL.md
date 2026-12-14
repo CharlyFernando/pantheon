@@ -120,6 +120,7 @@ o `inbox --session ID` en segundo plano y para. `inbox --role human --all`
 es el inbox humano; `--handed-to human` despierta al recibir una entrega.
 Un timeout de inbox sale con 2. No hagas polling manual.
 Una sesión interactiva que hace reviewer/QA en varios ítems ejecuta `inbox --agent <su agente> --all` en segundo plano.
+Con interfaz, usa un ítem por sesión o `/clear` entre ítems. Si el turno no necesita conversación, conviene usar `dispatch`.
 
 Si te lanzaron sin interfaz, no hagas join ni esperes: publica y termina;
 Pantheon te relanza. Los contratos contienen ese cierre único.

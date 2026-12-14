@@ -86,17 +86,6 @@ def prompt(slug, item, role, session_id, header, resumed, retry=False, prefix=No
         "No te atribuyas el trabajo; sigue la regla común del contrato.",
         "Después del post termina. No ejecutes wait ni inbox; Pantheon te relanzará.",
     ]
-    try:
-        notes = board.notes_since(store.read(slug, item)[1], role)
-    except (OSError, ValueError):
-        notes = []
-    if notes:
-        lines += ["", "Notas del humano y del orquestador desde tu último turno (síguelas):", "", *notes]
-    if header.get("plan"):
-        from . import cli
-        context = cli.plan_context(slug, header, brief=True)
-        if context:
-            lines += ["", context.rstrip()]
     if retry:
         lines.insert(
             0,

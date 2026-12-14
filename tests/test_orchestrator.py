@@ -370,7 +370,8 @@ class Actions(Mandate):
             if role != "coder":
                 self.assertNotIn(model, coders, "no checker repeats a model of the coder")
         prompt = next(extra["prompt"] for extra in self.extras() if extra["role"] == "coder")
-        self.assertIn("Usa la función nueva de la base.", prompt)
+        self.assertNotIn("Usa la función nueva de la base.", prompt)
+        self.assertIn("Usa la función nueva de la base.", self.ok(self.alpha, "show", item, "--brief"))
         self.assertNotIn("falló", prompt, "alert and crash notes stay out of the prompt")
         self.assertNotIn("Informe de caída", prompt)
 

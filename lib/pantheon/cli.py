@@ -172,13 +172,20 @@ def plan_context(slug, header, brief=False):
     return "\n".join(lines) + "\n"
 
 
-def print_item(slug, header, text):
+def print_item(slug, header, history, role=None):
     print(store.render(header, ""), end="")
+    text = board.last_post(history)
+    notes = board.notes_since(history, role or header.get("next", ""))
+    for note in notes:
+        if note not in text:
+            print(note, end="\n\n")
     print(text)
-    context = plan_context(slug, header)
+    context = plan_context(slug, header, brief=True)
     if context:
         print()
         print(context, end="")
+        if header.get("kind") != "plan" and header.get("plan"):
+            print(f"Full context: {permissions.command()} show {slug}/{header['item']}")
 
 
 def acting(args):
@@ -848,7 +855,7 @@ def cmd_wait(args):
         if header.get("closed"):
             raise Failure(f"{slug}/{item} is closed: {header['closed']}")
         if header and available(header, role, args.after_turn, record, history):
-            print_item(slug, header, board.last_post(history))
+            print_item(slug, header, history, role)
             return 0
         if deadline is not None and time.monotonic() >= deadline:
             print(f"timeout waiting for {role} on {slug}/{item}", file=sys.stderr)
@@ -901,7 +908,7 @@ def cmd_inbox(args):
                 ready_steps = steps_to_open(slug, header, record, found) if role == "orchestrator" else []
                 if ready_steps:
                     print(f"steps ready to open: {', '.join(map(str, ready_steps))}")
-                print_item(slug, header, board.last_post(history))
+                print_item(slug, header, history, role if not args.agent else header.get("next"))
                 if args.agent:
                     wanted = header["next"]
                     agent, model = agents.parse_cast(header["cast"])[wanted]
