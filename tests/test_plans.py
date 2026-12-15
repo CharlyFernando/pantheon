@@ -130,6 +130,13 @@ class StepCli(Env):
         self.assertEqual(store.read("alpha", "S-2")[0]["needs"], "1")
         self.ok(self.alpha, "init", "S-4", "--plan", "P", "--step", "4", "--ignore-needs")
 
+    def test_step_title_is_copied_unless_explicitly_overridden(self):
+        self.approved_plan()
+        self.ok(self.alpha, "init", "S-1", "--plan", "P", "--step", "1")
+        self.assertEqual(store.read("alpha", "S-1")[0]["title"], "Core")
+        self.ok(self.alpha, "init", "S-3", "--plan", "P", "--step", "3", "--title", "Custom")
+        self.assertEqual(store.read("alpha", "S-3")[0]["title"], "Custom")
+
     def test_ready_shows_each_step_state(self):
         self.approved_plan()
         self.ok(self.alpha, "init", "S-1", "--plan", "P", "--step", "1")
