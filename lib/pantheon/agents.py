@@ -415,9 +415,12 @@ def release_time(text, now=None):
     iso = re.search(r"\b(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:Z|\+00:00)", text)
     if iso:
         return iso.group(1) + "Z"
-    relative = re.search(r"(?:try again|retry|resets?|available again) in (\d+) ?(hours?|h|minutes?|min|m)\b", text, re.I)
+    unit = r"\d+ ?(?:days?|hours?|h|minutes?|min|m|seconds?)\b"
+    relative = re.search(r"(?:try again|retry|resets?|available again) in (" + unit + r"(?:\s+" + unit + r")*)", text, re.I)
     if relative:
-        seconds = int(relative.group(1)) * (3600 if relative.group(2).lower().startswith("h") else 60)
+        seconds = 0
+        for amount, name in re.findall(r"(\d+) ?(days?|hours?|h|minutes?|min|m|seconds?)\b", relative.group(1), re.I):
+            seconds += int(amount) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[name[0].lower()]
         return stamp(now + datetime.timedelta(seconds=seconds))
     dated = re.search(
         r"(?:try again|retry|resets?|available again)(?: at)?\s+(" + "|".join(MONTHS) + r")[a-z]*\.?\s+"
