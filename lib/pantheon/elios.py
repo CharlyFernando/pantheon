@@ -52,6 +52,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -153,12 +154,77 @@ def empty_state():
 def single():
     """Hold the lock that makes this the only Elios of the home."""
     os.makedirs(store.home(), exist_ok=True)
-    with open(os.path.join(store.home(), "elios.lock"), "a") as lock:
+    with open(os.path.join(store.home(), "elios.lock"), "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
             raise AlreadyRunning("Elios is already running") from e
+        lock.seek(0)
+        lock.truncate()
+        lock.write(str(os.getpid()))
+        lock.flush()
         yield
+
+
+def lock_status():
+    """Whether the existing lock is held, and its owner's PID; never create a file."""
+    try:
+        with open(os.path.join(store.home(), "elios.lock"), encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                value = lock.read().strip()
+                return True, int(value) if value.isdecimal() else None
+    except FileNotFoundError:
+        pass
+    return False, None
+
+
+def unit_status():
+    """Read systemd's properties, including when its user bus is unavailable."""
+    properties = {}
+    error = None
+    try:
+        result = systemctl("show", UNIT, "--property=ActiveState,UnitFileState,MainPID")
+        if result.returncode:
+            error = (result.stderr or result.stdout).strip()
+        else:
+            properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    except (OSError, subprocess.SubprocessError) as exc:
+        error = str(exc)
+    pid = properties.get("MainPID", "0")
+    return {
+        "unit": UNIT,
+        "active": properties.get("ActiveState") == "active",
+        "enabled": properties.get("UnitFileState") in ("enabled", "enabled-runtime"),
+        "active_state": properties.get("ActiveState"),
+        "unit_file_state": properties.get("UnitFileState"),
+        "pid": int(pid) if pid.isdecimal() else None,
+        "error": error,
+    }
+
+
+def status():
+    """A pure snapshot of the watcher, systemd and executable discovery."""
+    state = load_state() or {}
+    alive, pid = lock_status()
+    path = state.get("path", os.environ.get("PATH", os.defpath))
+    found = {}
+    for name, spec in agents.definitions().items():
+        command = spec["launch"]
+        found[name] = {
+            "enabled": spec["enabled"],
+            "headless": spec["headless"],
+            "executable": shutil.which(command[0].replace("{skill}", agents.SKILL_DIR), path=path) if command else None,
+        }
+    return {
+        "alive": alive,
+        "pid": pid,
+        "last_tick": state.get("last_tick"),
+        "systemd": unit_status(),
+        "path": path,
+        "agents": found,
+    }
 
 
 def attempt_of(header):
@@ -284,11 +350,19 @@ def unit_path():
 
 
 def systemctl(*args):
-    return subprocess.run(("systemctl", "--user", *args), capture_output=True, text=True, check=False)
+    return subprocess.run(("systemctl", "--user", *args), capture_output=True, text=True, check=False, timeout=10)
 
 
 def install():
     """Write the user unit and enable it; the lines to print. ValueError says what to run by hand."""
+    alive, pid = lock_status()
+    linger = "To keep Elios running after logout: loginctl enable-linger $USER"
+    if alive and not unit_status()["active"]:
+        return [
+            f"A manual Elios is already running (PID {pid}); stop it before installing the unit.",
+            "Then run pantheon elios --install again.",
+            linger,
+        ]
     path = unit_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     store.write_text(path, unit_text())
@@ -296,14 +370,14 @@ def install():
     for args in (("daemon-reload",), ("enable", "--now", "pantheon-elios")):
         try:
             result = systemctl(*args)
-        except OSError as e:
+        except (OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"{path} is written; run `systemctl --user {' '.join(args)}` yourself: {e}") from e
         if result.returncode:
             raise ValueError(
                 f"{path} is written; `systemctl --user {' '.join(args)}` failed: {(result.stderr or result.stdout).strip()}"
             )
         lines.append(f"systemctl --user {' '.join(args)}")
-    return lines
+    return [*lines, linger]
 
 
 class Elios:
@@ -358,6 +432,7 @@ class Elios:
         for slug, name, header, _ in items:
             self.guarded(f"launch of {slug}/{name}", self.launch, slug, name, header, notify_only)
         self.tell()
+        self.state.update(last_tick=sessions.stamp(), pid=os.getpid(), path=os.environ.get("PATH", os.defpath))
         self.save()
 
     def tell(self):

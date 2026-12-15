@@ -558,6 +558,25 @@ def cmd_dispatch(args):
 
 
 def cmd_elios(args):
+    if args.action == "status":
+        if args.install or args.once or args.interval is not None or args.dry_run:
+            raise Failure("elios status cannot install or run the watcher")
+        snapshot = elios.status()
+        if args.json:
+            emit_json(snapshot)
+        else:
+            unit = snapshot["systemd"]
+            print(f"Elios: {'alive' if snapshot['alive'] else 'stopped'} (PID {snapshot['pid'] or '-'})")
+            print(f"systemd: {unit['active_state'] or 'unknown'}, {unit['unit_file_state'] or 'unknown'}")
+            if unit["error"]:
+                print(f"systemd: {unit['error']}")
+            print(f"Last tick: {snapshot['last_tick'] or 'never'}")
+            print(f"PATH: {snapshot['path']}")
+            for name, agent in snapshot["agents"].items():
+                print(f"{name}: {agent['executable'] or 'not found'}")
+        return 0
+    if args.json:
+        raise Failure("--json requires elios status")
     human_only("elios")
     if args.install:
         try:
@@ -1612,6 +1631,8 @@ def parser():
     launch.set_defaults(run=cmd_dispatch)
 
     watcher = commands.add_parser("elios", help="watch every board: launch approved turns, free dead sessions' items, notify")
+    watcher.add_argument("action", nargs="?", choices=("status",), help="read watcher and systemd status")
+    watcher.add_argument("--json", action="store_true", help="print status as JSON with schema: 1")
     watcher.add_argument("--once", action="store_true", help="look once and exit")
     watcher.add_argument("--interval", type=float, help="seconds between looks (default: [elios] interval_seconds, 5)")
     watcher.add_argument("--dry-run", action="store_true", help="print the turns it would launch now, and change nothing")
@@ -1662,6 +1683,14 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if (
+            args.run not in (cmd_elios, cmd_role, cmd_authorship, cmd_heartbeat, cmd_leave)
+            and not os.environ.get("PANTHEON_SESSION")
+            and not getattr(args, "session", None)
+            and getattr(args, "role", None) in (None, "human")
+            and not elios.lock_status()[0]
+        ):
+            print("warning: Elios is not running; start it with `systemctl --user start pantheon-elios`", file=sys.stderr)
         return args.run(args) or 0
     except (Failure, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
