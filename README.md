@@ -1,5 +1,9 @@
 # Pantheon
 
+Elios vigila, Apolo diseña (`designer`) y Hefestos programa (`coder`).
+Un plan de interfaz lleva un paso de diseño con `--flow designer,reviewer`
+y otro de código con `--flow coder,reviewer,qa` que depende del primero.
+
 **Coordinación por turnos entre agentes de código y un humano, sobre cualquier
 repositorio de la máquina.**
 
@@ -173,6 +177,7 @@ deja de responder, el ítem queda libre.
 | `human` | Aprueba, decide, mergea y ejecuta mutaciones externas | Todos |
 | `orchestrator` | Recorre un plan con mandato y recibe sus turnos operativos | Ninguno; cada acción deja un `alert` |
 | `planner` | Redacta planes | Ninguno |
+| `designer` | Diseña un mockup y documenta sus decisiones | Ninguno |
 | `coder` | Implementa | Ninguno |
 | `reviewer` | Revisa código | `APPROVED`, `CHANGES_REQUESTED`, `NEEDS_DECISION` |
 | `qa` | Verifica comportamiento | `PASSED`, `FAILED`, `NEEDS_DECISION` |

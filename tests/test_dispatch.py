@@ -244,6 +244,27 @@ class RolePermissions(DispatchEnv):
             self.ok(self.alpha, "dispatch", "A-1")
             self.settle(turn=turn)
 
+    def test_designer_launches_with_coder_profile_and_contract(self):
+        self.opened(self.alpha, "A-2", "--new-worktree", "--flow", "designer,reviewer")
+        self.ok(self.alpha, "approve", "A-2", "--cast", "designer=fake:m1", "--cast", "reviewer=fake2:m2")
+        self.ok(self.alpha, "dispatch", "A-2")
+        header = self.settle(item="A-2", turn=0)
+        self.assertEqual(header["next"], "reviewer")
+        extra = self.extras()[0]
+        self.assertEqual(extra["role"], "designer")
+        self.assertIn("Rol: designer (Apolo)", extra["prompt"])
+        self.assertIn("Edit", extra["settings"]["permissions"]["allow"])
+        self.assertIn("Bash(git commit *)", extra["settings"]["permissions"]["allow"])
+
+    def test_designer_can_request_a_commit(self):
+        self.opened(self.alpha, "A-2", "--new-worktree", "--flow", "designer,reviewer")
+        self.env["FAKE_STAGE"] = "design.html"
+        self.ok(self.alpha, "approve", "A-2", "--cast", "designer=fake:m1", "--cast", "reviewer=fake2:m2")
+        self.ok(self.alpha, "dispatch", "A-2")
+        header = self.settle(item="A-2", turn=0)
+        self.assertEqual(json.loads(header["pending_commit"]), ["design.html"])
+        self.assertEqual(header["next"], "reviewer")
+
     def test_process_exit_records_usage_for_each_dispatched_role(self):
         self.env["FAKE_USAGE"] = os.path.join(os.path.dirname(__file__), "fixtures", "usage", "codex-first.jsonl")
         self.approve()
