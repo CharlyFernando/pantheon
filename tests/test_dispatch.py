@@ -295,6 +295,28 @@ class RolePermissions(DispatchEnv):
             self.assertNotIn("Write", by_role[role]["allow"])
             self.assertFalse([r for r in by_role[role]["allow"] if "git commit" in r or "git add" in r])
 
+    def test_qa_settings_allow_session_probes_and_read_only_filters(self):
+        self.approve()
+        self.drive()
+        extras = self.extras()
+        for extra in extras:
+            allow = extra["settings"]["permissions"]["allow"]
+            for utility in ("tail", "head", "grep", "wc", "sort", "cat", "ls", "echo"):
+                self.assertIn(f"Bash({utility} *)", allow)
+        qa = next(extra for extra in extras if extra["role"] == "qa")
+        rules = qa["settings"]["permissions"]
+        record = next(record for record in sessions.every() if record["role"] == "qa")
+        directory = f"/tmp/pantheon-qa/{record['id']}"
+        self.assertIn(f"Write(/{directory}/**)", rules["allow"])
+        for rule in (f"Edit(/{directory}/**)", f"Bash(PANTHEON_HOME={directory}/home python3 -I pantheon.py *)"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, rules["allow"])
+        self.assertIn(f"Bash(python3 -I {directory}/*)", rules["allow"])
+        self.assertTrue(any(rule.startswith(f"Bash(PANTHEON_HOME={directory}/home python3 -I ") and rule.endswith(" *)") for rule in rules["allow"]))
+        self.assertNotIn("Bash(python3 *)", rules["allow"])
+        for denied in ("Bash(git push *)", "Bash(gh *)", "Bash(glab *)", "Read(**/.env)"):
+            self.assertIn(denied, rules["deny"])
+
     def test_the_settings_file_goes_when_the_session_closes(self):
         self.approve()
         self.ok(self.alpha, "dispatch", "A-1")

@@ -51,7 +51,7 @@ GIT_READ = (
     "git branch --list",
     "git worktree list",
 )
-SHELL_READ = ("ls", "wc")
+SHELL_READ = ("tail", "head", "grep", "wc", "sort", "cat", "ls", "echo")
 READ_TOOLS = ("Read", "Grep", "Glob")
 CODER_GIT = ("git add", "git commit")
 CODER_GIT_DENIED = (
@@ -165,6 +165,16 @@ def write_settings(session_id, role, repo=None, frozen=None, branch=None):
     rules = profile(role, repo, frozen["pantheon"], frozen["allow"], branch) if frozen else profile(role, repo, branch=branch)
     settings = {"attribution": NO_ATTRIBUTION, "permissions": rules}
     settings["permissions"]["allow"].append(file_rule("Edit", f"{notes}/{session_id}.md"))
+    if role == "qa":
+        directory = f"/tmp/pantheon-qa/{session_id}"
+        pantheon = frozen["pantheon"] if frozen else command()
+        settings["permissions"]["allow"] += [
+            file_rule("Write", f"{directory}/**"),
+            file_rule("Edit", f"{directory}/**"),
+            f"Bash(python3 -I {directory}/*)",
+            f"Bash(PANTHEON_HOME={directory}/home {pantheon} *)",
+            f"Bash(PANTHEON_HOME={directory}/home python3 -I pantheon.py *)",
+        ]
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path
 
