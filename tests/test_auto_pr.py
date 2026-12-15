@@ -1,5 +1,6 @@
 """Automatic forge delivery after the final checker."""
 
+import fcntl
 import json
 import os
 import stat
@@ -79,13 +80,33 @@ else:
     def test_failure_is_not_retried(self):
         self.queue()
         watcher = elios.Elios()
-        with mock.patch.dict(os.environ, {'FORGE_FAIL': '1'}):
+        with mock.patch.dict(os.environ, {'FORGE_FAIL': '1'}), mock.patch.object(elios, 'notify') as notify:
             watcher.open_pending_pr('beta', 'X')
             watcher.open_pending_pr('beta', 'X')
+        notify.assert_called_once()
         header, history = store.read('beta', 'X')
         self.assertEqual(header['next'], 'human')
-        self.assertIn('! gh pr list', history)
+        self.assertIn('! gh pr list --head feature --state open --json number,url\n', history)
         self.assertEqual(len(self.calls_of_forge()), 1)
+
+    def test_forge_runs_without_board_lock_and_pending_is_consumed(self):
+        self.queue()
+
+        def open_request(slug, item, header, history):
+            with open(os.path.join(store.repo_dir(slug), '.lock'), 'a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertNotIn('pending_pr', store.read(slug, item)[0])
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            with store.locked(slug):
+                current, current_history = store.read(slug, item)
+                current, current_history = board.apply_note(current, current_history, 'human', 'Concurrent note')
+                store.write(slug, item, current, current_history)
+            return '42', 'https://github.com/me/beta/pull/42'
+
+        with mock.patch.object(elios.forge, 'open_request', side_effect=open_request):
+            elios.Elios().open_pending_pr('beta', 'X')
+        self.assertEqual(store.read('beta', 'X')[0]['mr'], '42')
+        self.assertIn('Concurrent note', store.read('beta', 'X')[1])
 
     def test_disabled_does_not_call_forge(self):
         self.queue()
@@ -126,7 +147,8 @@ else:
         header, history = store.read('beta', 'X')
         history = history.replace('Change the behavior.', 'Generated with Claude')
         store.write('beta', 'X', header, history)
-        elios.Elios().open_pending_pr('beta', 'X')
+        with mock.patch.object(elios, 'notify'):
+            elios.Elios().open_pending_pr('beta', 'X')
         header, history = store.read('beta', 'X')
         self.assertEqual(header['next'], 'human')
         self.assertIn('atribución a agentes', history)

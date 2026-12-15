@@ -421,9 +421,9 @@ def apply_post(
     if role in CHECKERS and verdict and header.get("kind", "change") != "plan":
         header[f"{role}_commit"] = header.get("commit", "")
         header[f"{role}_verdict"] = verdict
-        if (following == "human" and not reason and role == flow_of(header)[-1]
-                and ((role == "qa" and verdict == "PASSED") or (role == "reviewer" and verdict == "APPROVED" and "qa" not in flow_of(header)))
-                and not header.get("mr") and not header.get("pr_attempted")):
+        final = ((role == "qa" and verdict == "PASSED") or
+                 (role == "reviewer" and verdict == "APPROVED" and "qa" not in flow_of(header)))
+        if following == "human" and not reason and role == flow_of(header)[-1] and final and not header.get("mr"):
             header["pending_pr"] = "1"
     if approves_plan:
         header["approved_version"] = header["plan_version"]

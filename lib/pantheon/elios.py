@@ -615,27 +615,27 @@ class Elios:
         """Attempt a queued request once, recording either its URL or a failure."""
         with store.locked(slug):
             header, history = store.read(slug, name)
-            pending = header.get("pending_pr")
-            if not pending:
+            if not header.pop("pending_pr", None):
                 return
-            if header.get("mr") or not store.load_config().get("forge", {}).get("auto_pr", True):
-                header.pop("pending_pr", None)
-                store.write(slug, name, header, history)
-                return
-            header.update(pending_pr="running", pr_attempted="1")
             store.write(slug, name, header, history)
-            try:
-                if pending == "running":
-                    raise forge.Failed(f"la apertura quedó interrumpida; comprueba si ya existe\n! pantheon show {slug}/{name} --brief")
-                number, url = forge.open_request(slug, name, header, history)
-            except (forge.Failed, OSError, ValueError, KeyError) as error:
-                header.update(next="human", reason="no se pudo abrir el PR/MR", holder="")
-                header, history = board.apply_note(header, history, "elios", f"falló abrir el PR/MR: {error}\nNo se reintentará.", key="alert")
-            else:
-                header["mr"] = number
-                header, history = board.apply_note(header, history, "elios", f"PR/MR: {url}", key="delivery")
-            header.pop("pending_pr", None)
-            store.write(slug, name, header, history)
+        if header.get("mr") or not store.load_config().get("forge", {}).get("auto_pr", True):
+            return
+        try:
+            number, url = forge.open_request(slug, name, header, history)
+        except (forge.Failed, OSError, ValueError, KeyError) as error:
+            with store.locked(slug):
+                current, history = store.read(slug, name)
+                current.pop("pending_pr", None)
+                current.update(next="human", reason="no se pudo abrir el PR/MR", holder="")
+                store.write(slug, name, current, history)
+            self.alert(slug, name, "abrir el PR/MR", f"{error}\nAcción requerida", "dejar el turno en tus manos, sin reintentar")
+            return
+        with store.locked(slug):
+            current, history = store.read(slug, name)
+            if not current.get("mr"):
+                current["mr"] = number
+                current, history = board.apply_note(current, history, "elios", f"PR/MR: {url}", key="delivery")
+            store.write(slug, name, current, history)
 
     def commit_pending(self, slug, name):
         """Make the commit a coder asked for, outside its sandbox, and record its SHA in the item.

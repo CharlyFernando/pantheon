@@ -40,7 +40,6 @@ HEADER_KEYS = (
     "forge",
     "mr",
     "pending_pr",
-    "pr_attempted",
     "commit",
     "pending_commit",
     "pending_message",
