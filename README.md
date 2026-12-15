@@ -716,3 +716,11 @@ los datos del usuario.
 - [ ] Vista de estado global con el estado del MR o PR (GitLab y GitHub) y archivado
 - [ ] Instalación automática en las carpetas de skills de cada agente
 - [ ] Soporte multiplataforma: cualquier distribución Linux, macOS y Windows
+
+### Benchmark de verificación
+
+`pantheon bench run --cast reviewer=claude:MODELO` crea y aprueba los casos de revisión; usa `--cast qa=claude:MODELO` para los de QA. Repite `--case ID` para seleccionar casos concretos de `bench/cases.toml`. Elios lanza los turnos de forma habitual; el comando no espera a que terminen.
+
+`pantheon bench report` muestra los veredictos, su coincidencia con el resultado esperado, las palabras clave encontradas y el costo registrado en `usage`. La coincidencia de palabras es aproximada y queda **a confirmar**. `pantheon bench report --json` produce la misma información en JSON. El informe cierra como `done` los casos terminados; si el intento sigue activo, vuelve a intentarlo al consultar el informe de nuevo.
+
+El benchmark ejecuta agentes reales y gasta tokens de verdad. No forma parte de `tests/run.py`.

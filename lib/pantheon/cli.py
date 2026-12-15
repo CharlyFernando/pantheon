@@ -17,6 +17,7 @@ from . import (
     agents,
     authorship,
     batch,
+    bench,
     board,
     commits,
     contracts,
@@ -1467,6 +1468,16 @@ def parser():
 
     root = argparse.ArgumentParser(prog="pantheon", description="Shared turn board for agents and the human.")
     commands = root.add_subparsers(dest="command", required=True)
+
+    benchmark = commands.add_parser("bench", help="run and report historical verification cases")
+    benchmark_commands = benchmark.add_subparsers(dest="bench_command", required=True)
+    benchmark_run = benchmark_commands.add_parser("run", parents=[common])
+    benchmark_run.add_argument("--cast", required=True, metavar="ROLE=AGENT[:MODEL]")
+    benchmark_run.add_argument("--case", action="append")
+    benchmark_run.set_defaults(run=lambda args: bench.run(args, sys.modules[__name__]))
+    benchmark_report = benchmark_commands.add_parser("report", parents=[common])
+    benchmark_report.add_argument("--json", action="store_true")
+    benchmark_report.set_defaults(run=lambda args: bench.report(args, sys.modules[__name__]))
 
     init = commands.add_parser("init", parents=[common], help="open an item or a plan")
     init.add_argument("item")

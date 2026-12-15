@@ -138,7 +138,9 @@ class FlowCli(Env):
     def test_init_takes_a_flow_and_refuses_a_bad_one(self):
         self.ok(self.alpha, "init", "A-1", "--flow", "coder,reviewer")
         self.assertEqual(store.read("alpha", "A-1")[0]["flow"], "coder,reviewer")
-        self.assertEqual(self.cli(self.alpha, "init", "A-2", "--flow", "reviewer").returncode, 1)
+        self.ok(self.alpha, "init", "A-2", "--flow", "reviewer")
+        self.assertEqual(store.read("alpha", "A-2")[0]["next"], "reviewer")
+        self.assertEqual(self.cli(self.alpha, "init", "A-3", "--flow", "reviewer,qa").returncode, 1)
         self.ok(self.alpha, "init", "P", "--kind", "plan")
         self.assertEqual(store.read("alpha", "P")[0]["next"], "planner")
 

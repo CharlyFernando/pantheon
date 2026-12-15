@@ -90,7 +90,7 @@ class Integrity(Env):
         path = os.path.join(self.tmp.name, "new-X")
         with open(self.config, "a", encoding="utf-8") as target:
             target.write(f'\n[worktrees]\npath = "{path}"\n')
-        result = self.cli(self.alpha, "init", "X", "--new-worktree", "--flow", "qa")
+        result = self.cli(self.alpha, "init", "X", "--new-worktree", "--flow", "qa,reviewer")
         self.assertEqual(result.returncode, 1)
         self.assertFalse(os.path.exists(path))
         self.assertIsNone(store.git(self.alpha, "rev-parse", "--verify", "refs/heads/pantheon/x"))
