@@ -211,7 +211,8 @@ def format_cast(cast):
 
 
 def default_cast():
-    return {role: (agent, "") for role, agent in store.load_config().get("defaults", {}).get("cast", {}).items()}
+    defaults = store.load_config().get("defaults", {}).get("cast", {})
+    return parse_cast(f"{role}={agent}" for role, agent in defaults.items())
 
 
 def complete_cast(flow, given):
