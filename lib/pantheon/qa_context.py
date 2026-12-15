@@ -40,7 +40,9 @@ def show(slug, header):
     filename = ""
     number = 0
     for line in diff.splitlines():
-        if line.startswith("+++ b/"):
+        if line.startswith("--- a/"):
+            filename = line[6:]
+        elif line.startswith("+++ b/"):
             filename = line[6:]
         elif line.startswith("@@"):
             hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", line)
@@ -53,13 +55,17 @@ def show(slug, header):
             match = re.search(r"\b(?:def|function|class)\s+([A-Za-z_]\w*)", code)
             if match:
                 functions.append(f"{filename}:{number}: {match.group(1)}")
-            if line[0] in "+-":
-                terms.update(re.findall(r"\.([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*\(", code))
+            if line[0] in "+-" and not re.search(r"(^|/)(tests?|specs?)(/|[_.-])|(^|/)(test_|.*_test\.)", filename, re.I):
+                code = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", "", code)
+                if match:
+                    terms.add(match.group(1))
+                terms.update(a or b for a, b in re.findall(
+                    r"\.([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)\b|\b([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)\s*\(", code
+                ))
             if not line.startswith("-"):
                 number += 1
     section("Archivos y funciones", files + functions)
-    trivial = {"if", "for", "while", "print", "get", "join", "strip", "path", "append", "open", "len"}
-    words = sorted({a or b for a, b in terms if (a or b) not in trivial})
+    words = sorted(terms)
     pointers = []
     if words:
         args = ["git", "grep", "-n", "-I", "-F", "-w"]
@@ -70,14 +76,18 @@ def show(slug, header):
         if found.returncode not in (0, 1):
             raise ValueError(found.stderr.strip())
         locations = set()
+        patterns = [re.compile(r"\b" + re.escape(word) + (r"\b" if "_" in word else r"\s*\(")) for word in words]
         for line in found.stdout.splitlines():
-            match = re.match(r"HEAD:(.*?):(\d+):", line)
-            if match and match.group(1) not in files and not match.group(1).lower().endswith((".md", ".rst", ".txt")):
+            match = re.match(r"HEAD:(.*?):(\d+):(.*)", line)
+            if (match and match.group(1) not in files
+                    and not match.group(1).lower().endswith((".md", ".rst", ".txt"))
+                    and not re.search(r"(^|/)(tests?|specs?)(/|[_.-])|(^|/)(test_|.*_test\.)", match.group(1), re.I)
+                    and any(pattern.search(match.group(3)) for pattern in patterns)):
                 locations.add((match.group(1), int(match.group(2))))
         names = sorted({name for name, _ in locations})
         guards = set()
         if names:
-            args = ["git", "grep", "-n", "-I", "-E", "-e", r"\b(pending_commit|holder|[[:alnum:]_]*lock[[:alnum:]_]*)\b", "HEAD", "--"]
+            args = ["git", "grep", "-n", "-I", "-E", "-e", r"\b(pending_commit|holder|lock)\b|_lock|\block_", "HEAD", "--"]
             args.extend(f":(literal){name}" for name in names)
             found = subprocess.run(args, cwd=path, capture_output=True, text=True)
             if found.returncode not in (0, 1):
