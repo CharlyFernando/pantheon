@@ -271,18 +271,22 @@ listos y atiende `next: orchestrator` con `reason`/`resume_role` mediante
 Cada acción deja `alert`; `note` instruye al siguiente lanzamiento de cada
 rol. `batch PLAN --session ID --run CHECK` prueba ramas terminadas en un clon
 temporal y deja comandos/resultados en una nota `batch`. No autoriza entrega.
-El humano conserva plan, regla, PR, merge, deploy y producción.
+El humano conserva plan, regla, merge, deploy y producción.
 
-Tras `PASSED`, `list` oculta el ítem salvo con `--all`. El humano registra
-entrega con `post ITEM --role human --mr N -m TEXTO` o `note ITEM --role human
---key delivery -m TEXTO`; sin `--next` ni veredicto, responde sin mover turno.
+Tras `PASSED`, `list` oculta el ítem salvo con `--all`. Elios abre el PR/MR
+tras el último veredicto favorable y registra su número y URL; si falla, deja
+una alerta para el humano sin reintentar. Se puede desactivar con
+`[forge] auto_pr = false`. El humano también puede registrar la entrega con
+`post ITEM --role human --mr N -m TEXTO` o `note ITEM --role human --key delivery
+-m TEXTO`.
 
 ### Permisos por rol
 
 `dispatch` genera los permisos de cada lanzamiento desde `lib/pantheon/permissions.py`.
 El contrato permite al coder editar, hacer commit y push a origin de la rama
 del ítem, sin force, tags, delete ni refspecs con `+`. Los roles no deben usar
-`gh` o `glab` ni leer `.env`; PR, merge y deploy siguen siendo del humano.
+`gh` o `glab` ni leer `.env`; Elios abre el PR/MR y el humano decide el merge
+y el deploy.
 
 Claude recibe settings por sesión con reglas para esas restricciones: el coder
 tiene permisos de push exactos para su rama y los demás roles conservan la
@@ -558,6 +562,9 @@ todas las opciones.
 Archivo opcional en `~/.config/pantheon/config.toml`:
 
 ```toml
+[forge]
+auto_pr = true # Abre el PR/MR tras el veredicto final; false lo desactiva.
+
 # Host del remote origin y su forge. github.com y gitlab.com se reconocen solos.
 [forges]
 "git.example.org" = "gitlab"
