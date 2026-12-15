@@ -99,6 +99,14 @@ launch = ["true"]
 
 
 class Dispatch(DispatchEnv):
+    def test_approve_uses_default_cast_with_and_without_models(self):
+        with open(self.config, "a", encoding="utf-8") as target:
+            target.write('[defaults.cast]\ncoder = "fake"\nreviewer = "fake2:m2"\nqa = "fake:m3"\n')
+        self.assertEqual(agents.default_cast(), {"coder": ("fake", ""), "reviewer": ("fake2", "m2"), "qa": ("fake", "m3")})
+        self.ok(self.alpha, "approve", "A-1")
+        header, _ = store.read("alpha", "A-1")
+        self.assertEqual(header["cast"], "coder=fake reviewer=fake2:m2 qa=fake:m3")
+
     def test_new_worktree_follows_the_convention(self):
         self.assertEqual(self.worktree, os.path.join(self.tmp.name, "wt", "alpha", "A-1"))
         self.assertTrue(os.path.isdir(self.worktree))
