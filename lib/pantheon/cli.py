@@ -416,6 +416,33 @@ def cmd_close(args):
     return 1 if failed else 0
 
 
+def cmd_reopen(args):
+    human_only("reopen")
+    role, record = identity(args)
+    if role != "human" or record:
+        raise Failure("reopen is the human's")
+    if not args.message.strip():
+        raise Failure("reopen needs a reason")
+    slug, item = resolve(args.item, args.repo)
+    with store.locked(slug):
+        header, history = read_existing(slug, item)
+        guard_turn(header, args)
+        if not header.get("closed"):
+            raise Failure(f"{slug}/{item} is not closed")
+        header.pop("closed")
+        header["next"] = args.next or board.flow_of(header)[0]
+        header["round"] = str(int(header.get("round", "1")) + 1)
+        header["turn"] = str(int(header.get("turn", "0")) + 1)
+        header.update(approved="", approval="", verdict="", findings="", reason="", holder="")
+        header.pop("resume_role", None)
+        header, history = board.apply_note(header, history, "human", f"Reopened: {args.message}")
+        store.write(slug, item, header, history)
+    print(f"reopened {slug}/{item}: next {header['next']}")
+    if header.get("worktree") and not os.path.isdir(header["worktree"]):
+        print(f"worktree {header['worktree']} is missing; recreate it from branch {header.get('branch', '')} with git worktree add")
+    return 0
+
+
 def cmd_approve(args):
     slug, item = resolve(args.item, args.repo)
     role, record = acting(args)
@@ -1504,6 +1531,13 @@ def parser():
     close.add_argument("--reason", required=True, choices=("done", "superseded", "abandoned"))
     close.add_argument("-m", "--message")
     close.set_defaults(run=cmd_close)
+
+    reopen = commands.add_parser("reopen", parents=[common, actor], help="reopen a closed item")
+    reopen.add_argument("item")
+    reopen.add_argument("--next", choices=board.ROLES)
+    reopen.add_argument("--expect-turn", type=int)
+    reopen.add_argument("-m", "--message", required=True)
+    reopen.set_defaults(run=cmd_reopen)
 
     plan = commands.add_parser("plan", parents=[common, actor], help="write or revise a plan's text")
     plan.add_argument("item")

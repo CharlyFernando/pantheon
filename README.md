@@ -520,6 +520,7 @@ Un prefijo idéntico no garantiza un acierto de caché del proveedor.
 | `post ITEM` | Publica un turno (`--commit`, `--stage`/`--commit-message`, `--verdict`, `--findings`) |
 | `note ITEM` | Añade una nota sin consumir el turno |
 | `close ITEM [ITEM ...] --reason done\|superseded\|abandoned` | Cierra ítems o planes con motivo y nota opcional `-m TEXTO` |
+| `reopen ITEM --role human [--next ROL] -m MOTIVO` | Reabre un ítem cerrado, inicia otra ronda y revoca la aprobación de dispatch |
 | `wait ITEM` | Bloquea hasta que el turno sea propio |
 | `inbox` | Bloquea hasta que cualquier ítem requiera al rol |
 | `show ITEM` | Muestra un ítem con su historial |
@@ -546,7 +547,7 @@ Contrato JSON para la UI: `list`, `show`, `sessions`, `alerts`, `ready` y
 `usage`, además de `elios status`, aceptan `--json` y devuelven `{"schema": 1, …}`; son lecturas puras
 que no escriben ni asientan sesiones. `list --json` añade `state` por ítem y
 `list --json --all` incluye los terminados. Las escrituras del humano
-(`post --role human`, `approve`, `revoke`, `note` y `dispatch`) aceptan
+(`post --role human`, `approve`, `revoke`, `reopen`, `note` y `dispatch`) aceptan
 `--expect-turn N` y se rechazan sin efectos si el turno cambió.
 
 El humano cierra ítems y planes con `close`; `done` satisface dependencias,

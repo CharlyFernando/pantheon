@@ -5,6 +5,61 @@ from pantheon import plans
 
 
 class CloseTests(Env):
+    def test_reopen_restores_turn_and_revokes_approval(self):
+        from pantheon import store
+        self.opened(self.alpha, "A")
+        self.ok(self.alpha, "approve", "A", "--cast", "coder=claude:m-coder", "--cast", "reviewer=gentle:m-review", "--cast", "qa=opencode:m-qa")
+        self.ok(self.alpha, "close", "A", "--reason", "done")
+        before, history = store.read("alpha", "A")
+        stale = self.cli(self.alpha, "reopen", "A", "--role", "human", "--expect-turn", "999", "-m", "retry")
+        self.assertNotEqual(stale.returncode, 0)
+        self.ok(self.alpha, "reopen", "A", "--role", "human", "--next", "reviewer", "--expect-turn", before["turn"], "-m", "retry")
+        after, new_history = store.read("alpha", "A")
+        self.assertNotIn("closed", after)
+        self.assertEqual(after["next"], "reviewer")
+        self.assertEqual(int(after["turn"]), int(before["turn"]) + 1)
+        self.assertEqual(int(after["round"]), int(before["round"]) + 1)
+        self.assertFalse(after["approved"])
+        self.assertFalse(after["approval"])
+        self.assertIn(history.strip(), new_history)
+        self.assertIn("retry", new_history)
+        self.assertNotEqual(self.cli(self.alpha, "reopen", "A", "--role", "coder", "-m", "x").returncode, 0)
+
+    def test_closed_steps_show_their_reason(self):
+        from pantheon import store
+        self.ok(self.alpha, "init", "P", "--kind", "plan")
+        self.opened(self.alpha, "S")
+        with store.locked("alpha"):
+            header, history = store.read("alpha", "P")
+            header["steps"] = "1"
+            store.write("alpha", "P", header, history)
+            header, history = store.read("alpha", "S")
+            header.update(plan="P", step="1")
+            store.write("alpha", "S", header, history)
+        plan = {"item": "P", "steps": "1"}
+        for reason in ("done", "superseded", "abandoned"):
+            child = {"plan": "P", "step": "1", "closed": reason}
+            self.assertEqual(plans.step_states(plan, [("S", child)])[0][3], reason)
+            self.ok(self.alpha, "close", "S", "--reason", reason)
+            step = json.loads(self.ok(self.alpha, "ready", "P", "--json"))["plans"][0]["steps"][0]
+            self.assertEqual(step["state"], reason)
+
+    def test_reopen_defaults_and_missing_worktree(self):
+        self.opened(self.alpha, "A", "--worktree", "/missing/pantheon-worktree", "--branch", "work")
+        self.ok(self.alpha, "close", "A", "--reason", "abandoned")
+        result = self.ok(self.alpha, "reopen", "A", "--role", "human", "-m", "retry")
+        self.assertIn("worktree", result)
+        self.assertIn("git worktree add", result)
+        header = json.loads(self.ok(self.alpha, "show", "A", "--json"))["header"]
+        self.assertEqual(header["next"], "coder")
+
+    def test_agent_session_cannot_reopen(self):
+        self.opened(self.alpha, "A")
+        session = self.join(self.alpha, "coder")
+        self.ok(self.alpha, "close", "A", "--reason", "done")
+        result = self.cli(self.alpha, "reopen", "A", "--session", session, "-m", "retry")
+        self.assertNotEqual(result.returncode, 0)
+
     def test_reasons_control_dependencies(self):
         passed = {"next": "human", "verdict": "PASSED", "kind": "change"}
         self.assertTrue(plans.finished({"closed": "done"}))

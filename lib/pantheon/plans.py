@@ -214,7 +214,9 @@ def step_states(plan_header, items):
         missing = [n for n in needs if n not in done]
         if number in opened:
             name, header = opened[number]
-            if number in done:
+            if header.get("closed"):
+                rows.append((number, needs, name, header["closed"], ""))
+            elif number in done:
                 rows.append((number, needs, name, "done", ""))
             else:
                 rows.append((number, needs, name, "active", f"next {header.get('next', '')}"))
