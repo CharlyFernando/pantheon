@@ -279,13 +279,17 @@ entrega con `post ITEM --role human --mr N -m TEXTO` o `note ITEM --role human
 
 ### Permisos por rol
 
-`dispatch` genera los permisos de cada lanzamiento desde `lib/pantheon/permissions.py`,
-sea cual sea el agente que juegue el rol: todos pueden correr los comandos de
-Pantheon de su rol, git de lectura y leer; el coder además edita, hace commit
-y push de la rama del ítem. Nadie usa `gh` o `glab` ni lee `.env`. Claude
-recibe settings por sesión; Codex coder usa `danger-full-access`, mientras
-los demás roles usan `workspace-write`. El coder solo hace push a origin de su
-rama, sin force, tags ni delete; PR, merge y deploy siguen siendo del humano.
+`dispatch` genera los permisos de cada lanzamiento desde `lib/pantheon/permissions.py`.
+El contrato permite al coder editar, hacer commit y push a origin de la rama
+del ítem, sin force, tags, delete ni refspecs con `+`. Los roles no deben usar
+`gh` o `glab` ni leer `.env`; PR, merge y deploy siguen siendo del humano.
+
+Claude recibe settings por sesión con reglas para esas restricciones: el coder
+tiene permisos de push exactos para su rama y los demás roles conservan la
+prohibición general de push. Codex coder usa `danger-full-access`, mientras
+los demás roles usan `workspace-write`. Para Codex coder, las restricciones de
+comandos y archivos son parte del contrato, no guardas técnicas: puede ejecutar
+otros comandos y escribir fuera del worktree, incluido el board de Pantheon.
 
 Si un sandbox no permite escribir `.git`, el coder puede solicitar a Pantheon
 el commit con `post --stage RUTA [--stage RUTA…] --commit-message TEXTO`:

@@ -1,7 +1,20 @@
 """Permissions generated for each role and frozen at approval.
 
-The coder can edit, commit and push its item branch; other roles retain a
-workspace-write sandbox and cannot push. These rules guard against mistakes.
+The coder contract permits editing, committing and pushing its item branch.
+Claude receives per-session rules; Codex coder uses danger-full-access, so its
+command and file restrictions are contractual, not technical guards. It can
+run other commands and write outside the worktree, including Pantheon's board.
+Other Codex roles retain workspace-write. Permissions guard against mistakes,
+not a malicious agent; all agents run as the same user.
+
+Repositories can add check commands in the configuration:
+
+    [permissions.<repo>]
+    allow = ["Bash(make test *)"]
+
+Claude settings are written to <home>/agents/<session>.json and removed when
+the session closes. Approval freezes role values in frozen.py; later config
+changes do not alter an approved launch.
 """
 
 import json
