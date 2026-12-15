@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from env import Env, description
 
-from pantheon import sessions, store
+from pantheon import contracts, sessions, store
 
 
 class Sessions(Env):
@@ -29,6 +29,11 @@ class Sessions(Env):
         record["heartbeat"] = sessions.stamp(sessions.datetime.datetime.fromtimestamp(moment, sessions.datetime.timezone.utc))
         with open(path, "w", encoding="utf-8") as target:
             json.dump(record, target)
+
+    def test_checker_prefixes_include_context_and_boundary_cases(self):
+        self.assertIn("Cruza con lo que ya existe", contracts.prefix("reviewer"))
+        self.assertIn("git log --oneline -15", contracts.prefix("reviewer"))
+        self.assertIn("casos frontera", contracts.prefix("qa"))
 
     def test_join_hands_the_contract_and_holds_the_item_whose_turn_it_is(self):
         out = self.ok(self.alpha, "join", "A-1", "--role", "coder", "--agent", "claude", "--model", "claude-opus-5-5")
