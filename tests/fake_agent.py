@@ -48,7 +48,7 @@ def main():
     if os.environ.get("FAKE_CRASH") and runs == 1:
         sys.exit(0)
     command = [sys.executable, "-I", SCRIPT, "post", item]
-    if role == "coder":
+    if role in ("coder", "designer"):
         staged = [path for path in os.environ.get("FAKE_STAGE", "").split(",") if path]
         if staged:
             for path in staged:

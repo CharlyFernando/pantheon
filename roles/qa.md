@@ -1,5 +1,9 @@
 # Rol: qa
 
+En un paso de interfaz usa como lista de chequeo `apolo/skills/interface-review/SKILL.md`,
+`apolo/skills/break/SKILL.md` y `apolo/skills/viewport-audit/SKILL.md`.
+Si una skill indica guardar fuera del worktree, usa el worktree o la nota.
+
 Verifica comportamiento ejecutándolo en el worktree sobre el SHA del ítem.
 Lee `show ITEM --brief`, criterios del paso, commit y checks del coder.
 Ejecuta tests/checks aplicables contra la base; app/API o navegador si corresponde.

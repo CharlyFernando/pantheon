@@ -26,9 +26,9 @@ import datetime
 import json
 import re
 
-ROLES = ("human", "orchestrator", "planner", "coder", "reviewer", "qa")
-FLOW_ROLES = ("planner", "coder", "reviewer", "qa")
-PRODUCERS = ("planner", "coder")
+ROLES = ("human", "orchestrator", "planner", "coder", "designer", "reviewer", "qa")
+FLOW_ROLES = ("planner", "coder", "designer", "reviewer", "qa")
+PRODUCERS = ("planner", "coder", "designer")
 CHECKERS = ("reviewer", "qa")
 PLAN_WRITERS = ("planner", "coder", "human")
 DEFAULT_FLOWS = {"change": ("coder", "reviewer", "qa"), "plan": ("planner", "reviewer")}
@@ -149,7 +149,7 @@ def posts(history):
 def coder_models(header, history):
     models = [header.get("coder_model", "")]
     for role, metadata in posts(history):
-        if role == "coder":
+        if role in ("coder", "designer"):
             models.extend(metadata.get("model", []))
             models.extend(value.partition(":")[2] for value in metadata.get("helper", []))
     return [model for model in models if model]
@@ -258,6 +258,7 @@ def check_verdict(role, verdict):
 
 POST_SECTIONS = {
     "coder": ("Qué hice", "Por qué", "Cómo lo probé"),
+    "designer": ("Qué hice", "Por qué", "Cómo lo probé"),
     "reviewer": ("Fallos", "Observaciones"),
     "qa": ("Fallos", "Observaciones"),
 }
@@ -371,8 +372,8 @@ def apply_post(
         raise ValueError("a plan post carries no commit")
     if commit and stage:
         raise ValueError("post with --commit or with --stage, not both")
-    if stage and role != "coder":
-        raise ValueError("only a coder asks Pantheon to make its commit")
+    if stage and role not in ("coder", "designer"):
+        raise ValueError("only a coder or designer asks Pantheon to make its commit")
     if helpers and role != "coder":
         raise ValueError("only a coder declares helpers")
     found = findings_of(",".join(findings or []))
@@ -395,7 +396,7 @@ def apply_post(
         header["resume_role"] = back
     else:
         header.pop("resume_role", None)
-    if role == "coder" and (stage or (commit and commit != header.get("commit"))):
+    if role in ("coder", "designer") and (stage or (commit and commit != header.get("commit"))):
         for checker in CHECKERS:
             header.pop(f"{checker}_commit", None)
             header.pop(f"{checker}_verdict", None)
@@ -410,10 +411,10 @@ def apply_post(
     if stage:
         header["pending_commit"] = json.dumps(list(stage))
         header["pending_message"] = commit_message
-    elif role == "coder":
+    elif role in ("coder", "designer"):
         header.pop("pending_commit", None)
         header.pop("pending_message", None)
-    if role == "coder" and model:
+    if role in ("coder", "designer") and model:
         header["coder_model"] = model
     if role in CHECKERS or (role == "human" and verdict):
         header["verdict"] = verdict or ""

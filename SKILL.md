@@ -7,6 +7,10 @@ description: >
   "pantheon", "pásalo al reviewer" o nombra un ítem del board.
 ---
 
+Elios vigila, Apolo diseña (`designer`) y Hefestos programa (`coder`).
+Un plan de interfaz lleva un paso de diseño con `--flow designer,reviewer`
+y otro de código con `--flow coder,reviewer,qa` que depende del primero.
+
 # Pantheon: sesión interactiva
 
 Coordina cambios y planes por repositorio. Los worktrees comparten board;
@@ -53,6 +57,7 @@ Lee `role ROL` antes de actuar y `show ITEM --brief` para la tarea, las
 | Rol | Resultado |
 |---|---|
 | planner | Plan, sin implementación |
+| designer | Mockup y decisiones en un commit; `Qué hice`, `Por qué`, `Cómo lo probé` |
 | coder | Commit en la punta de su rama; `Qué hice`, `Por qué`, `Cómo lo probé` |
 | reviewer | Diff y contexto, sin ejecutar; `Fallos` y `Observaciones` |
 | qa | Comportamiento ejecutado, comandos y resultados; `Fallos` y `Observaciones` |

@@ -734,8 +734,8 @@ def cmd_post(args):
                     raise ValueError("--stage and --commit-message go together")
                 if args.commit:
                     raise ValueError("post with --commit or with --stage, not both")
-                if role != "coder":
-                    raise ValueError("only a coder asks Pantheon to make its commit")
+                if role not in ("coder", "designer"):
+                    raise ValueError("only a coder or designer asks Pantheon to make its commit")
                 stage, commit_message = commits.check(header.get("worktree"), stage, args.commit_message)
             else:
                 commit_message = ""
@@ -745,9 +745,9 @@ def cmd_post(args):
             aliases = model_aliases()
             commit = args.commit
             if header.get("kind", "change") != "plan":
-                if role == "coder" and commit:
+                if role in ("coder", "designer") and commit:
                     commit = current_commit(header, commit)
-                elif role == "coder" and not stage and args.next != "human":
+                elif role in ("coder", "designer") and not stage and args.next != "human":
                     raise ValueError(
                         "a coder posts a commit: --commit <sha>, or --stage <path> and --commit-message"
                     )
