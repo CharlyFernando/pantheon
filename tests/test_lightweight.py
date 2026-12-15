@@ -40,14 +40,14 @@ class Lightweight(Env):
         self.assertEqual(agents.argv(template, "PROMPT", "SESSION", "MODEL"), ["fake", "--verbose", "PROMPT"])
 
     def test_contract_prefix_has_the_new_version_and_instructions(self):
-        self.assertTrue(contracts.prefix("coder").startswith("# Pantheon · contrato headless v4\n"))
+        self.assertTrue(contracts.prefix("coder").startswith("# Pantheon · contrato headless v5\n"))
         self.assertIn("Si un check sigue fallando o no lo corriste, dilo en la nota: qué falla y por qué lo dejas así.", contracts.prefix("coder"))
         self.assertIn("Prueba al menos dos y anota cuáles", contracts.prefix("qa"))
 
     def test_approved_templates_receive_the_role_values(self):
         for role in ("coder", "reviewer", "qa", "planner"):
             entry = frozen.role_spec("alpha", role, "claude", "MODEL")
-            self.assertEqual(entry["prefix_version"], 4)
+            self.assertEqual(entry["prefix_version"], 5)
             for mode in ("launch", "resume"):
                 template = entry[mode]
                 live = permissions.launch_values(role, "s-lite", "alpha", template)

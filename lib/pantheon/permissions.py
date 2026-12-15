@@ -27,20 +27,20 @@ from . import agents, store
 COMMON = ("show", "role", "post", "note", "list", "heartbeat")
 PANTHEON_COMMANDS = {
     "coder": COMMON,
-    "designer": COMMON,
     "reviewer": COMMON,
     "qa": COMMON,
     "planner": COMMON + ("plan",),
     "orchestrator": COMMON
     + ("ready", "sessions", "inbox", "alerts", "status", "init", "approve", "relaunch", "extra-round", "escalate", "batch"),
 }
+PANTHEON_COMMANDS["designer"] = PANTHEON_COMMANDS["coder"]
 TOOLS = {
     "coder": "Bash,Read,Edit,Write,Grep,Glob",
-    "designer": "Bash,Read,Edit,Write,Grep,Glob",
     "reviewer": "Bash,Read,Write",
     "qa": "Bash,Read,Write",
     "planner": "Bash,Read,Write",
 }
+TOOLS["designer"] = TOOLS["coder"]
 GIT_READ = (
     "git status",
     "git diff",
@@ -117,6 +117,7 @@ def profile(role, repo=None, pantheon=None, extra=None, branch=None):
 
     `extra` are the frozen command rules of the repo; None reads the config.
     """
+    role = "coder" if role == "designer" else role
     if role not in PANTHEON_COMMANDS:
         raise ValueError(f"no permissions for the role {role!r}; they exist for {', '.join(PANTHEON_COMMANDS)}")
     pantheon = pantheon or command()
@@ -162,7 +163,7 @@ def write_settings(session_id, role, repo=None, frozen=None, branch=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     notes = os.path.join(store.home(), "notes")
     os.makedirs(notes, exist_ok=True)
-    if frozen and role == "coder" and frozen["sandbox"] != sandbox(role):
+    if frozen and role in ("coder", "designer") and frozen["sandbox"] != sandbox(role):
         branch = None
     rules = profile(role, repo, frozen["pantheon"], frozen["allow"], branch) if frozen else profile(role, repo, branch=branch)
     settings = {"attribution": NO_ATTRIBUTION, "permissions": rules}
@@ -189,7 +190,7 @@ def remove_settings(session_id):
 
 
 def sandbox(role):
-    return SANDBOX.get(role, DEFAULT_SANDBOX)
+    return SANDBOX.get("coder" if role == "designer" else role, DEFAULT_SANDBOX)
 
 
 def board_dir(role):
@@ -211,7 +212,7 @@ def check_frozen(role, entry, home):
     """ValueError when a frozen role entry asks for more than the policy gives `role`."""
     if entry["sandbox"] not in ALLOWED_SANDBOXES:
         raise ValueError(f"sandbox {entry['sandbox']!r} is not one of {', '.join(ALLOWED_SANDBOXES)}")
-    if entry["sandbox"] != sandbox(role) and not (role == "coder" and entry["sandbox"] == DEFAULT_SANDBOX):
+    if entry["sandbox"] != sandbox(role) and not (role in ("coder", "designer") and entry["sandbox"] == DEFAULT_SANDBOX):
         raise ValueError(f"sandbox {entry['sandbox']!r} is not the one of {role} ({sandbox(role)})")
     if entry["writable_roots"] != [home] or not home or not os.path.isabs(home):
         raise ValueError(f"writable roots {entry['writable_roots']!r} are not Pantheon's home")
@@ -236,7 +237,8 @@ def launch_values(role, session_id, repo=None, template=(), frozen=None, branch=
         }
     else:
         values = {"sandbox": sandbox(role), "board": board_dir(role), "writable": writable_roots(role), "settings": ""}
-    values.update(tools=TOOLS.get(role, ""), autocompact="120000" if role in ("coder", "designer") else "")
+    policy_role = "coder" if role == "designer" else role
+    values.update(tools=TOOLS.get(policy_role, ""), autocompact="120000" if policy_role == "coder" else "")
     if any("{settings}" in part for part in template):
         values["settings"] = write_settings(session_id, role, repo, frozen, branch)
     return values

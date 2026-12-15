@@ -2,7 +2,7 @@
 
 En un paso de interfaz usa como lista de chequeo `apolo/skills/interface-review/SKILL.md`,
 `apolo/skills/break/SKILL.md` y `apolo/skills/viewport-audit/SKILL.md`.
-Si una skill indica guardar fuera del worktree, usa el worktree o la nota.
+Si una skill indica guardar evidencia fuera del worktree, usa la nota.
 
 Revisa el diff (`git show SHA`) y su contexto contra el paso y plan de
 `show ITEM --brief`, no solo el resumen. No edites ni ejecutes app/tests:

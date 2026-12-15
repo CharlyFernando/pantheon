@@ -28,7 +28,8 @@ import re
 
 ROLES = ("human", "orchestrator", "planner", "coder", "designer", "reviewer", "qa")
 FLOW_ROLES = ("planner", "coder", "designer", "reviewer", "qa")
-PRODUCERS = ("planner", "coder", "designer")
+BUILDERS = ("coder", "designer")
+PRODUCERS = ("planner", *BUILDERS)
 CHECKERS = ("reviewer", "qa")
 PLAN_WRITERS = ("planner", "coder", "human")
 DEFAULT_FLOWS = {"change": ("coder", "reviewer", "qa"), "plan": ("planner", "reviewer")}
@@ -149,7 +150,7 @@ def posts(history):
 def coder_models(header, history):
     models = [header.get("coder_model", "")]
     for role, metadata in posts(history):
-        if role in ("coder", "designer"):
+        if role in BUILDERS:
             models.extend(metadata.get("model", []))
             models.extend(value.partition(":")[2] for value in metadata.get("helper", []))
     return [model for model in models if model]
@@ -372,7 +373,7 @@ def apply_post(
         raise ValueError("a plan post carries no commit")
     if commit and stage:
         raise ValueError("post with --commit or with --stage, not both")
-    if stage and role not in ("coder", "designer"):
+    if stage and role not in BUILDERS:
         raise ValueError("only a coder or designer asks Pantheon to make its commit")
     if helpers and role != "coder":
         raise ValueError("only a coder declares helpers")
@@ -396,7 +397,7 @@ def apply_post(
         header["resume_role"] = back
     else:
         header.pop("resume_role", None)
-    if role in ("coder", "designer") and (stage or (commit and commit != header.get("commit"))):
+    if role in BUILDERS and (stage or (commit and commit != header.get("commit"))):
         for checker in CHECKERS:
             header.pop(f"{checker}_commit", None)
             header.pop(f"{checker}_verdict", None)
@@ -411,10 +412,10 @@ def apply_post(
     if stage:
         header["pending_commit"] = json.dumps(list(stage))
         header["pending_message"] = commit_message
-    elif role in ("coder", "designer"):
+    elif role in BUILDERS:
         header.pop("pending_commit", None)
         header.pop("pending_message", None)
-    if role in ("coder", "designer") and model:
+    if role in BUILDERS and model:
         header["coder_model"] = model
     if role in CHECKERS or (role == "human" and verdict):
         header["verdict"] = verdict or ""

@@ -9,6 +9,10 @@ lee `apolo/skills/variant/SKILL.md` y entrega hasta tres variantes.
 Si una skill indica guardar fuera del worktree, usa el worktree o la nota.
 Trabaja solo en el ítem autorizado; no agregues comentarios inline salvo directivas necesarias.
 
+Haz commit y `git push origin RAMA` de la rama del ítem antes de publicar.
+También puedes usar `git push -u origin RAMA`. No uses `--force`, `-f`,
+`--tags`, `--delete` ni refspecs con `+`, ni hagas push de otra rama.
+
 Publica `post ITEM --session ID --commit SHA --file NOTA`, con SHA completo,
 existente y punta de la rama. La nota, fuera del worktree, lleva `## Qué hice`,
 `## Por qué` y `## Cómo lo probé` con comandos/resultados. Responde cada
@@ -27,6 +31,6 @@ turno pasa al humano con una alerta.
 Si cambia el plan, revisa su texto con `plan PLAN --session ID --file F`
 y publica: requiere aprobación humana. Decisiones, desacuerdos tras un
 intercambio y mutaciones externas van con `--next human` y `! <comando>`.
-Sin push, PR, merge, deploy ni mutaciones externas por tu cuenta.
+Sin PR, merge, deploy ni otras mutaciones externas por tu cuenta.
 
 Publica y termina; no ejecutes join, wait ni inbox en un lanzamiento sin interfaz.
