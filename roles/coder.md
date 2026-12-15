@@ -10,6 +10,7 @@ Publica `post ITEM --session ID --commit SHA --file NOTA`, con SHA completo,
 existente y punta de la rama. La nota, fuera del worktree, lleva `## Qué hice`,
 `## Por qué` y `## Cómo lo probé` con comandos/resultados. Responde cada
 hallazgo por clave: corregido en SHA o motivo.
+Si un check sigue fallando o no lo corriste, dilo en la nota: qué falla y por qué lo dejas así.
 
 Si tu sandbox no deja escribir `.git` (Codex con `workspace-write`), no
 commitees: pide el commit con `post ITEM --session ID --stage RUTA [--stage

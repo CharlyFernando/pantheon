@@ -10,6 +10,8 @@ are argv lists whose items may hold these placeholders:
     {model}    the model of the role, from the cast
     {skill}    the Pantheon skill directory
     {settings} the Claude settings file generated for the role (permissions.py)
+    {tools}    the Claude tools for the role (permissions.py)
+    {autocompact} 120000 for the coder, empty for other roles
     {sandbox}, {board}, {writable}
                the Codex sandbox of the role, the board directory it may
                write to, and the `-c` override that grants it
@@ -20,6 +22,13 @@ an argv item that holds one of them is dropped, with the flag before it, when
 the value is empty (`"-c", "model_reasoning_effort=\"{effort}\""`,
 `"--profile", "{profile}"`). A template that does not name them ignores them.
 Both are frozen with the approval (frozen.py).
+
+Built-in Claude launches and resumes use --strict-mcp-config and
+--disable-slash-commands, with --tools=Bash,Read,Edit,Write,Grep,Glob for the
+coder and --tools=Bash,Read,Write for reviewer, QA and planner. Only the coder
+gets --autocompact 120000. To remove this lightweight profile for a repo,
+set `launch = [...]` in `[repos.<repo>.agents.claude]` without these options
+and placeholders; resume is derived from that template.
 
 `resume` is derived from `launch` when omitted; `[]` says the agent cannot
 resume. `codex_home` sets CODEX_HOME for that agent.
@@ -56,7 +65,7 @@ SANDBOX_OVERRIDE = 'sandbox_mode="{sandbox}"'
 
 BUILTIN = {
     "claude": {
-        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "stream-json", "--verbose", "{prompt}"],
+        "launch": ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--disable-slash-commands", "--tools={tools}", "--autocompact", "{autocompact}", "{prompt}"],
     },
     "gentle": {
         "launch": ["gentle-shell", "--", "-p", "--session-id", "{session}", "--model", "{model}", "{prompt}"],
@@ -79,8 +88,8 @@ BUILTIN = {
     },
     "antigravity": {"headless": False},
 }
-PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable", "effort", "profile")
-OPTIONAL = ("effort", "profile")
+PLACEHOLDERS = ("prompt", "session", "model", "skill", "settings", "sandbox", "board", "writable", "effort", "profile", "tools", "autocompact")
+OPTIONAL = ("effort", "profile", "tools", "autocompact")
 
 
 def validate_config(repo=None):
@@ -265,7 +274,7 @@ def argv(template, prompt, session, model, skill=SKILL_DIR, **extra):
                 filled.pop()
             continue
         if any(f"{{{name}}}" in part and not values[name] for name in OPTIONAL):
-            if filled and filled[-1].startswith("-"):
+            if not part.startswith("-") and filled and filled[-1].startswith("-"):
                 filled.pop()
             continue
         filled.append(part.format(**values))

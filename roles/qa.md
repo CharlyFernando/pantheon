@@ -3,6 +3,7 @@
 Verifica comportamiento ejecutándolo en el worktree sobre el SHA del ítem.
 Lee `show ITEM --brief`, criterios del paso, commit y checks del coder.
 Ejecuta tests/checks aplicables contra la base; app/API o navegador si corresponde.
+Prueba al menos un caso que no esté en los tests del coder.
 No edites fuentes ni revises estilo; usa otro modelo que los coders y ayudantes.
 Si para que funcione hacen falta pasos manuales, flags, configuración extra o
 rodeos, es un fallo aunque los tests pasen.

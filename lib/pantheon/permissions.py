@@ -43,6 +43,12 @@ PANTHEON_COMMANDS = {
     "orchestrator": COMMON
     + ("ready", "sessions", "inbox", "alerts", "status", "init", "approve", "relaunch", "extra-round", "escalate", "batch"),
 }
+TOOLS = {
+    "coder": "Bash,Read,Edit,Write,Grep,Glob",
+    "reviewer": "Bash,Read,Write",
+    "qa": "Bash,Read,Write",
+    "planner": "Bash,Read,Write",
+}
 GIT_READ = (
     "git status",
     "git diff",
@@ -222,6 +228,7 @@ def launch_values(role, session_id, repo=None, template=(), frozen=None):
         }
     else:
         values = {"sandbox": sandbox(role), "board": board_dir(role), "writable": writable_roots(role), "settings": ""}
+    values.update(tools=TOOLS.get(role, ""), autocompact="120000" if role == "coder" else "")
     if any("{settings}" in part for part in template):
         values["settings"] = write_settings(session_id, role, repo, frozen)
     return values

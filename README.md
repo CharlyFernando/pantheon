@@ -563,7 +563,7 @@ coder = "claude"
 # `launch` (en Codex, --sandbox y --add-dir pasan a `-c`); `resume = []` dice
 # que no se puede retomar. {settings} lleva también la atribución vacía.
 [agents.claude]
-launch = ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "{prompt}"]
+launch = ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "--strict-mcp-config", "--disable-slash-commands", "--tools={tools}", "--autocompact", "{autocompact}", "{prompt}"]
 
 [agents.codex]
 enabled = false
@@ -606,6 +606,23 @@ cache_write = 3.75
 Pantheon trae definiciones para `claude`, `gentle`, `opencode`, `codex` y
 `antigravity`; cualquier otro agente se añade con su propia sección
 `[agents.<nombre>]`.
+
+El `claude` integrado lanza y retoma con un perfil liviano:
+`--strict-mcp-config` excluye los MCP no indicados en la CLI y
+`--disable-slash-commands` desactiva skills y comandos. `{tools}` da
+`Bash,Read,Edit,Write,Grep,Glob` al coder y `Bash,Read,Write` a reviewer, QA y
+planner. Se pasa como `--tools={tools}` para que el argumento variádico no
+consuma el prompt. Solo el coder recibe `--autocompact 120000` mediante
+`{autocompact}`; vacío, el placeholder se elimina junto con su flag.
+Una plantilla sin estos placeholders no recibe esas opciones.
+
+Para quitar el perfil liviano en un repo, reemplaza su plantilla; la
+reanudación se deriva de ella:
+
+```toml
+[repos.mi_repo.agents.claude]
+launch = ["claude", "-p", "--session-id", "{session}", "--settings", "{settings}", "--model", "{model}", "{prompt}"]
+```
 
 | Variable de entorno | Uso |
 |---|---|
