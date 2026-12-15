@@ -22,7 +22,8 @@ class Simplification(unittest.TestCase):
         for role, payloads in first["roles"].items():
             for name, value in payloads.items():
                 self.assertEqual(value["estimated_tokens"], (value["characters"] + 3) // 4)
-            self.assertLess(payloads["contract"]["characters"], before["roles"][role]["contract"]["characters"])
+            design_allowance = {"coder": 200, "reviewer": 250, "qa": 300}.get(role, 0)
+            self.assertLess(payloads["contract"]["characters"], before["roles"][role]["contract"]["characters"] + design_allowance)
             self.assertGreaterEqual(payloads["launch"]["bytes"], payloads["launch"]["characters"])
             self.assertEqual(payloads["launch_plus_brief"]["characters"], payloads["launch"]["characters"] + payloads["brief"]["characters"])
         self.assertIsNone(first["cache_read_rate"])

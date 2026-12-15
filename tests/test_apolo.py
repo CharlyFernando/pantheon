@@ -22,6 +22,10 @@ class Apolo(unittest.TestCase):
     def test_designer_inherits_coder_policy(self):
         with patch.dict(permissions.SANDBOX, {"coder": "read-only"}):
             self.assertEqual(permissions.sandbox("designer"), "read-only")
+        profile = permissions.profile("designer", branch="pantheon/apolo")
+        self.assertEqual(profile, permissions.profile("coder", branch="pantheon/apolo"))
+        self.assertIn("Bash(git push origin pantheon/apolo)", profile["allow"])
+        self.assertNotIn("Bash(git push *)", profile["deny"])
         self.assertEqual(permissions.launch_values("designer", "s-test")["tools"], permissions.launch_values("coder", "s-test")["tools"])
         self.assertEqual(permissions.launch_values("designer", "s-test")["autocompact"], permissions.launch_values("coder", "s-test")["autocompact"])
 
