@@ -53,7 +53,7 @@ def open_request(slug, item, header, history):
     note = re.search(r'(?ms)^## note · human · [^\n]*\n\n(.*?)(?=^## (?:turn \d+ ·|note ·)|\Z)', history)
     paragraphs = re.split(r'\n\s*\n', note.group(1)) if note else []
     summary = next((p.strip() for p in paragraphs if p.strip() and not p.lstrip().startswith('#')), header['title'])
-    summary = re.sub(r'(?<![\w:/])~?/(?:[^\s`)\]>,;]+)', '[ruta local]', summary)[:500]
+    summary = re.sub(r'file://[^\s`)\]>,;]*|(?<![\w:/])~?/(?:[^\s`)\]>,;]+)', '[ruta local]', summary, flags=re.IGNORECASE)[:500]
     body = (f"Resumen:\n{summary}\n\nReviewer: {header.get('reviewer_verdict') or 'no aplica'}\n"
             f"QA: {header.get('qa_verdict') or 'no aplica'}\n\nÍtem: {slug}/{item}")
     command = ([tool, kind, 'create', '--head', branch, '--base', base, '--title', header['title'], '--body', body]

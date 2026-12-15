@@ -77,6 +77,18 @@ else:
         self.assertIn('beta/X', calls[-1][calls[-1].index('--body') + 1])
         self.assertIn('Change the behavior.', calls[-1][calls[-1].index('--body') + 1])
 
+    def test_summary_removes_local_paths_and_file_urls(self):
+        self.queue()
+        header, history = store.read('beta', 'X')
+        history = history.replace('Change the behavior.', 'Ver /home/ana/code/x.py, ~/code/y y file:///home/ana/z y https://example.org/a/b.')
+        store.write('beta', 'X', header, history)
+        elios.Elios().open_pending_pr('beta', 'X')
+        calls = self.calls_of_forge()
+        body = calls[-1][calls[-1].index('--body') + 1]
+        self.assertIn('Ver [ruta local], [ruta local] y [ruta local] y https://example.org/a/b.', body)
+        self.assertNotIn('file://', body)
+        self.assertNotIn('/home/ana', body)
+
     def test_failure_is_not_retried(self):
         self.queue()
         watcher = elios.Elios()
