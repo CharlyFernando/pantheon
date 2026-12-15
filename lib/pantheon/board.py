@@ -2,7 +2,7 @@
 
 An item follows a flow: the roles that act on it in order, after which the
 turn goes to the human. A change defaults to `coder,reviewer,qa` and a plan
-to `planner,reviewer`. The first role of the flow produces the work; a review
+to `planner,reviewer`. A flow may also consist of one checker. Otherwise its first role produces the work; a review
 that asks for changes (`CHANGES_REQUESTED`, `FAILED`) gives the turn back to
 it, `NEEDS_DECISION` gives it to the human, and anything else moves it to the
 next role of the flow. An agent may always escalate to the human instead;
@@ -56,8 +56,8 @@ def parse_flow(value, kind="change"):
         raise ValueError(f"flows use {', '.join(FLOW_ROLES)}, not {', '.join(unknown)}")
     if len(set(flow)) != len(flow):
         raise ValueError("a flow names each role once")
-    if not flow or flow[0] not in PRODUCERS:
-        raise ValueError(f"a flow starts with {' or '.join(PRODUCERS)}")
+    if not flow or (flow[0] not in PRODUCERS and not (len(flow) == 1 and flow[0] in CHECKERS)):
+        raise ValueError(f"a flow starts with {' or '.join(PRODUCERS)}, or contains one checker")
     if any(r in PRODUCERS for r in flow[1:]):
         raise ValueError("a flow has one producer, first")
     return flow
@@ -178,7 +178,7 @@ def flow_next(header, role, verdict):
     if verdict == "NEEDS_DECISION":
         return "human"
     if verdict in SENDS_BACK:
-        return flow[0]
+        return flow[0] if flow[0] in PRODUCERS else "human"
     if role in flow:
         index = flow.index(role)
         return flow[index + 1] if index + 1 < len(flow) else "human"

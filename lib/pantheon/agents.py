@@ -240,7 +240,7 @@ def complete_cast(flow, given):
             cast[role] = (agent, board.exact_model(model, aliases))
     producer = cast.get(flow[0], ("", ""))[1]
     for role in board.CHECKERS:
-        if role in cast and board.same_model(cast[role][1], producer):
+        if role in cast and flow[0] in board.PRODUCERS and board.same_model(cast[role][1], producer):
             raise ValueError(f"{role} and {flow[0]} both run {producer}; a {role} runs another model")
     return cast
 
