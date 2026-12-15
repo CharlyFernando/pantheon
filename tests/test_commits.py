@@ -283,8 +283,24 @@ notify = {command}
         launch.assert_not_called()
         header, history = store.read("alpha", "A-1")
         self.assertEqual((header["next"], header["round"]), ("coder", "1"))
-        self.assertIn("conflict.txt", history)
-        self.assertIn("rebase", history)
+        brief = board.brief_history(history)
+        self.assertIn("conflict.txt", brief)
+        self.assertIn("rebase", brief)
+
+    def test_merge_check_error_alerts_once_without_launching(self):
+        self.approve()
+        header = self.header()
+        header.update(next="reviewer", commit=store.git(self.worktree(), "rev-parse", "HEAD"))
+        watcher = elios.Elios()
+        with mock.patch.object(watcher, "check_merge", side_effect=ValueError("bad base")), \
+             mock.patch.object(watcher, "alert") as alert, \
+             mock.patch.object(dispatch, "run") as launch:
+            watcher.launch("alpha", "A-1", header, [])
+            watcher.launch("alpha", "A-1", header, [])
+        launch.assert_not_called()
+        alert.assert_called_once()
+        self.assertIn("bad base", str(alert.call_args))
+        self.assertEqual(watcher.state["tried"]["alpha/A-1"], elios.attempt_of(header))
 
     def test_old_git_warns_once_and_allows_checker(self):
         self.approve()

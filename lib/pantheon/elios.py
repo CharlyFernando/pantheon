@@ -796,10 +796,10 @@ class Elios:
                      and record.get("mode") == "headless" and sessions.running(record))
         if active >= settings()["max_launches_per_agent"]:
             return
-        if not self.check_merge(slug, name, header):
-            return
         was_waiting = ref in self.state["waiting"] and self.state["waiting_order"].get(ref, 0) <= 0 and agent not in agents.unavailable()
         try:
+            if not self.check_merge(slug, name, header):
+                return
             message = dispatch.run(slug, name)
         except (dispatch.Busy, dispatch.Unsettled):
             return

@@ -327,8 +327,9 @@ def brief_history(history):
         if match:
             latest[match.group(1)] = index
     human_turn = re.compile(r"## turn \d+ · (?:human|orchestrator)(?:@| )")
+    merge_conflict = re.compile(r"## note · elios · [^\n]+ · merge-conflict\n")
     kept = [section.rstrip() for index, section in enumerate(sections)
-            if index in notes or index in latest.values() or human_turn.match(section)]
+            if index in notes or index in latest.values() or human_turn.match(section) or merge_conflict.match(section)]
     return "\n\n".join(kept) + "\n"
 
 
