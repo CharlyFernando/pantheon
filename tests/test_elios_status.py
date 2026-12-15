@@ -123,6 +123,21 @@ class EliosStatus(Env):
         self.assertTrue(any(call.args[0] == "enable" for call in systemctl.call_args_list))
         self.assertIn("wrote", lines[0])
 
+    def test_install_handles_a_legacy_lock_without_pid(self):
+        for active in (True, False):
+            with self.subTest(active=active):
+                state = "active" if active else "inactive"
+                result = subprocess.CompletedProcess([], 0, f"ActiveState={state}\nUnitFileState=enabled\nMainPID=123\n", "")
+                with elios.single(), mock.patch.object(elios, "systemctl", return_value=result) as systemctl:
+                    with open(os.path.join(self.home, "elios.lock"), "w", encoding="utf-8"):
+                        pass
+                    self.assertEqual(elios.lock_status(), (True, None))
+                    with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(self.tmp.name, "xdg")}):
+                        lines = elios.install()
+                enabled = any(call.args[0] == "enable" for call in systemctl.call_args_list)
+                self.assertEqual(enabled, active)
+                self.assertIn("wrote" if active else "manual Elios", lines[0])
+
     def test_systemd_unavailable_is_explicit_and_does_not_hide_the_manual_watcher(self):
         failure = subprocess.CompletedProcess([], 1, "", "no user bus")
         with elios.single(), mock.patch.object(elios, "systemctl", return_value=failure):

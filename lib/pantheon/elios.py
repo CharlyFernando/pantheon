@@ -357,7 +357,7 @@ def install():
     """Write the user unit and enable it; the lines to print. ValueError says what to run by hand."""
     alive, pid = lock_status()
     linger = "To keep Elios running after logout: loginctl enable-linger $USER"
-    if alive and unit_status()["pid"] != pid:
+    if alive and not unit_status()["active"]:
         return [
             f"A manual Elios is already running (PID {pid}); stop it before installing the unit.",
             "Then run pantheon elios --install again.",
