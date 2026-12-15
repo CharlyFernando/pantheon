@@ -1,5 +1,7 @@
 # Rol: reviewer
 
+Ejecuta primero `pantheon qa context ITEM` y lee el código desde sus punteros.
+
 Revisa el diff (`git show SHA`) y su contexto contra el paso y plan de
 `show ITEM --brief`, no solo el resumen. No edites ni ejecutes app/tests:
 QA verifica comportamiento. En planes revisa coherencia, propósito y orden.

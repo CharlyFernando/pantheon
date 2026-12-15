@@ -27,8 +27,8 @@ from . import agents, store
 COMMON = ("show", "role", "post", "note", "list", "heartbeat")
 PANTHEON_COMMANDS = {
     "coder": COMMON,
-    "reviewer": COMMON,
-    "qa": COMMON,
+    "reviewer": COMMON + ("qa context",),
+    "qa": COMMON + ("qa context",),
     "planner": COMMON + ("plan",),
     "orchestrator": COMMON
     + ("ready", "sessions", "inbox", "alerts", "status", "init", "approve", "relaunch", "extra-round", "escalate", "batch"),

@@ -1,5 +1,7 @@
 # Rol: qa
 
+Ejecuta primero `pantheon qa context ITEM` y lee el código desde sus punteros.
+
 Verifica comportamiento ejecutándolo en el worktree sobre el SHA del ítem.
 Lee `show ITEM --brief`, criterios del paso, commit y checks del coder.
 Ejecuta tests/checks aplicables contra la base; app/API o navegador si corresponde.

@@ -27,6 +27,7 @@ from . import (
     orchestrator,
     permissions,
     plans,
+    qa_context,
     sessions,
     store,
     usage,
@@ -1352,6 +1353,16 @@ def cmd_batch(args):
     return 0 if passed else 1
 
 
+def cmd_qa_context(args):
+    slug, item = resolve(args.item, args.repo)
+    header, _ = read_existing(slug, item)
+    try:
+        qa_context.show(slug, header)
+    except (ValueError, OSError) as e:
+        raise Failure(e) from e
+    return 0
+
+
 def cmd_show(args):
     slug, item = resolve(args.item, args.repo)
     header, history = read_existing(slug, item)
@@ -1467,6 +1478,12 @@ def parser():
 
     root = argparse.ArgumentParser(prog="pantheon", description="Shared turn board for agents and the human.")
     commands = root.add_subparsers(dest="command", required=True)
+
+    qa = commands.add_parser("qa", help="QA tools")
+    qa_commands = qa.add_subparsers(dest="qa_command", required=True)
+    context = qa_commands.add_parser("context", parents=[common], help="pointers for reviewing an item")
+    context.add_argument("item")
+    context.set_defaults(run=cmd_qa_context)
 
     init = commands.add_parser("init", parents=[common], help="open an item or a plan")
     init.add_argument("item")

@@ -17,7 +17,7 @@ class CoderPush(unittest.TestCase):
                 permissions.check_frozen(role, entry, "/tmp/pantheon")
 
     def test_contract_version(self):
-        self.assertTrue(contracts.prefix("coder").startswith("# Pantheon · contrato headless v4\n"))
+        self.assertTrue(contracts.prefix("coder").startswith("# Pantheon · contrato headless v5\n"))
 
     def test_only_item_branch_push_is_allowed(self):
         rules = permissions.profile("coder", pantheon="pantheon", extra=[], branch="pantheon/item")
