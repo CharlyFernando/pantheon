@@ -918,7 +918,7 @@ def cmd_inbox(args):
             for slug, name, header, history in found
             if (args.agent and agents.parse_cast(header.get("cast", "")).get(header.get("next"), (None,))[0] == args.agent
                 and available(header, header.get("next"), -1, None, history))
-            or (not args.agent and available(header, role, -1, record, history))
+            or (not args.agent and role not in handed and available(header, role, -1, record, history))
             or (f"{slug}/{name}" in current and already.get(f"{slug}/{name}") != current[f"{slug}/{name}"])
             or (role == "orchestrator" and steps_to_open(slug, header, record, found))
         ]

@@ -820,6 +820,8 @@ launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('
         now = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
         cases = {
             "try again in 1 hour 30 minutes": "2026-12-03T13:30:00Z",
+            "try again in 1 hour and 30 minutes": "2026-12-03T13:30:00Z",
+            "try again in 1h30m": "2026-12-03T13:30:00Z",
             "retry in 2 days": "2026-12-05T12:00:00Z",
             "resets in 45 seconds": "2026-12-03T12:00:45Z",
             "available again in 1 day 2 hours 3 minutes 4 seconds": "2026-12-04T14:03:04Z",
