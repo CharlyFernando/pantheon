@@ -43,7 +43,7 @@ class Env(unittest.TestCase):
         self.home = os.path.join(self.tmp.name, "home")
         self.config = os.path.join(self.tmp.name, "config.toml")
         with open(self.config, "w", encoding="utf-8") as target:
-            target.write('[forges]\n"code.example.org" = "gitlab"\n')
+            target.write('[forges]\n"code.example.org" = "gitlab"\n[forge]\nauto_pr = false\n')
         self.env = {**os.environ, "PANTHEON_HOME": self.home, "PANTHEON_CONFIG": self.config}
         os.environ.update(PANTHEON_HOME=self.home, PANTHEON_CONFIG=self.config)
         self.addCleanup(self.restore_environment)

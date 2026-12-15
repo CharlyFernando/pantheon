@@ -39,6 +39,7 @@ HEADER_KEYS = (
     "worktree",
     "forge",
     "mr",
+    "pending_pr",
     "commit",
     "pending_commit",
     "pending_message",
