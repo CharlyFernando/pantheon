@@ -130,11 +130,14 @@ class Files(Env):
         git(self.worktree, "add", "clean.py")
         git(self.worktree, "commit", "-q", "-m", "clean")
         self.write("changed.py")
+        os.mkdir(os.path.join(self.worktree, "sub"))
+        self.write("sub/changed.py")
         for path, expected in (
             ("/etc/passwd", "relative"),
             ("../outside.txt", "leaves the worktree"),
             (".", "name the file itself"),
             ("*.py", "name the file itself"),
+            ("sub", "name the file itself"),
             ("clean.py", "nothing changed there"),
             ("missing.py", "no such file"),
         ):
@@ -284,6 +287,7 @@ notify = {command}
     def test_only_the_named_paths_enter_the_commit(self):
         self.approve()
         self.stage("other.txt")
+        git(self.worktree(), "add", "other.txt")
         with mock.patch.dict(os.environ, {"FAKE_STAGE": "note.txt"}):
             watcher = elios.Elios()
             watcher.tick()
@@ -292,7 +296,7 @@ notify = {command}
             self.wait_children()
         header = self.header()
         self.assertEqual(store.git(self.worktree(), "show", "--name-only", "--format=", header["commit"]).strip(), "note.txt")
-        self.assertTrue(store.git(self.worktree(), "status", "--porcelain", "--", "other.txt"))
+        self.assertEqual(store.git(self.worktree(), "diff", "--cached", "--name-only", "--", "other.txt").strip(), "other.txt")
 
     def test_a_commit_that_fails_alerts_and_hands_the_turn_to_the_human_without_a_retry(self):
         self.stage("note.txt", "before\n")

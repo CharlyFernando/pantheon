@@ -37,6 +37,8 @@ def check_path(worktree, path):
     full = os.path.realpath(os.path.join(root, path))
     if not full.startswith(root + os.sep):
         raise ValueError(f"{path}: the path leaves the worktree")
+    if os.path.isdir(full):
+        raise ValueError(f"{path}: name the file itself, without -A, . or globs")
     status = store.git(worktree, "status", "--porcelain", "--", path) or ""
     if not os.path.lexists(full):
         if not any("D" in line[:2] for line in status.splitlines()):
@@ -103,7 +105,7 @@ def _reason(done):
 def make(worktree, paths, message):
     """Commit the named files in `worktree`; return the full SHA, or raise Failed with the reason."""
     paths, message = check(worktree, paths, message)
-    for arguments in (("add", "--", *paths), ("commit", "-m", message)):
+    for arguments in (("add", "--", *paths), ("commit", "--only", "-m", message, "--", *paths)):
         done = subprocess.run(("git", *arguments), cwd=worktree, capture_output=True, text=True)
         if done.returncode:
             raise Failed(_reason(done))
