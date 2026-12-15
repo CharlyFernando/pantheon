@@ -37,7 +37,14 @@ class BenchTests(Env):
         reviewer = self.join(self.alpha, "reviewer", "BENCH-FAULT-1", model="example")
         self.ok(self.alpha, "post", "BENCH-FAULT-1", "--session", reviewer, "--verdict", "CHANGES_REQUESTED", "--finding", "known-bug", "-m", "## Fallos\n- `known-bug`: known bug\n## Observaciones\nNinguna")
         header, _ = store.read("alpha", "BENCH-FAULT-1")
-        self.assertEqual((header["next"], header["closed"]), ("human", "done"))
+        self.assertEqual(header["next"], "human")
+        self.assertNotIn("closed", header)
+        with patch.object(bench, "cases", return_value=self.cases), patch.object(cli.dispatch, "running_attempt", return_value=True), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["bench", "report", "--json"]), 0)
+        self.assertNotIn("closed", store.read("alpha", "BENCH-FAULT-1")[0])
+        with patch.object(bench, "cases", return_value=self.cases), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["bench", "report", "--json"]), 0)
+        self.assertEqual(store.read("alpha", "BENCH-FAULT-1")[0]["closed"], "done")
 
     def test_report_verdicts_keywords_control_and_json(self):
         for number, (case, verdict, text) in enumerate(((self.cases[0], "CHANGES_REQUESTED", "known bug"), (self.cases[0], "APPROVED", "no findings"), (self.cases[1], "PASSED", "all good")), 1):
@@ -64,4 +71,5 @@ class BenchTests(Env):
         qa = self.join(self.alpha, "qa", "BENCH-CONTROL-1", model="example")
         self.ok(self.alpha, "post", "BENCH-CONTROL-1", "--session", qa, "--verdict", "PASSED", "-m", "## Fallos\nNinguno\n## Observaciones\nProbado")
         header, _ = store.read("alpha", "BENCH-CONTROL-1")
-        self.assertEqual((header["next"], header["verdict"], header["closed"]), ("human", "PASSED", "done"))
+        self.assertEqual((header["next"], header["verdict"]), ("human", "PASSED"))
+        self.assertNotIn("closed", header)

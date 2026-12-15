@@ -781,9 +781,6 @@ def cmd_post(args):
             )
         except (PermissionError, ValueError) as e:
             raise Failure(e) from e
-        if header.get("bench_case") and role in board.CHECKERS and header.get("next") == "human":
-            header, history = board.apply_note(header, history, "human", "Closed: done\n\nBenchmark terminado.")
-            header["closed"] = "done"
         if args.mr:
             header["mr"] = args.mr
         store.write(slug, item, header, history)
