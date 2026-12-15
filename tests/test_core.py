@@ -92,6 +92,16 @@ class Rules(unittest.TestCase):
 class Cli(Env):
     """The command line against a temporary home and real git repos."""
 
+    def test_post_missing_file_reports_error_without_traceback(self):
+        self.ok(self.alpha, "init", "A-1")
+        session = self.join(self.alpha, "coder", "A-1")
+        missing = os.path.join(self.tmp.name, "missing.md")
+        result = self.cli(self.alpha, "post", "A-1", "--session", session, "--file", missing)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("error: cannot read", result.stderr)
+        self.assertIn(missing, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_inbox_agent_waits_for_pending_commit(self):
         self.ok(self.alpha, "init", "A-1")
         header, history = store.read("alpha", "A-1")

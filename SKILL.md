@@ -92,6 +92,8 @@ propósito, con `Dificultad: baja|media|alta|muy alta` para un mandato y
 Solo el humano aprueba el plan; revisar su texto sube la versión y exige
 reaprobación. Los pasos se abren cuando la versión está aprobada y sus
 dependencias terminadas (`--ignore-needs` permite omitir esta última guarda).
+Sin `--new-worktree`, un paso sin mandato ni ubicación explícita usa el checkout
+actual; si se lanza desde el principal, trabaja allí.
 
 El humano puede aprobar con `approve PLAN --orchestrator agente:modelo
 --cast-rule REGLA`. La regla asigna coder por dificultad y checkers con otro
