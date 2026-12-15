@@ -816,6 +816,24 @@ launch = [{python}, "-c", "import os, sys; raise SystemExit(0 if os.path.isdir('
         self.assertFalse(agents.probe_due(open_ended, 30, now))
         self.assertTrue(agents.probe_due(open_ended, 30, now + datetime.timedelta(minutes=20)))
 
+    def test_relative_release_time_sums_duration_units(self):
+        now = datetime.datetime(2026, 12, 3, 12, 0, tzinfo=datetime.timezone.utc)
+        cases = {
+            "try again in 1 hour 30 minutes": "2026-12-03T13:30:00Z",
+            "retry in 2 days": "2026-12-05T12:00:00Z",
+            "resets in 45 seconds": "2026-12-03T12:00:45Z",
+            "available again in 1 day 2 hours 3 minutes 4 seconds": "2026-12-04T14:03:04Z",
+            "try again in 2h 5min": "2026-12-03T14:05:00Z",
+            "try again in unknown": "",
+        }
+        for warning, expected in cases.items():
+            with self.subTest(warning=warning):
+                self.assertEqual(agents.release_time(warning, now), expected)
+        local = now.astimezone().replace(hour=23, minute=24, second=0, microsecond=0)
+        if local <= now.astimezone():
+            local += datetime.timedelta(days=1)
+        self.assertEqual(agents.release_time("try again at 11:24 PM", now), agents.stamp(local.astimezone(datetime.timezone.utc)))
+
     def test_the_dated_release_time_is_local_and_stamped_in_utc(self):
         now = datetime.datetime(2026, 12, 3, 18, 0, tzinfo=datetime.timezone.utc)
         saved = os.environ.get("TZ")
