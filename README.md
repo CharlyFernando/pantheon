@@ -393,11 +393,31 @@ Para instalarlo como servicio de usuario de systemd:
 
 ```bash
 pantheon elios --install       # una vez: escribe la unidad con tu PATH y la activa
+pantheon elios status          # lock, systemd, último latido, PATH y agentes encontrados
+pantheon elios status --json   # lectura pura con schema: 1
 journalctl --user -u pantheon-elios -f
+loginctl enable-linger "$USER" # permite que el servicio siga activo al cerrar sesión
 ```
 
 La unidad lleva el `PATH` del shell que la instala, para que el servicio
 encuentre los ejecutables de los agentes.
+Si hay un Elios manual vivo, `--install` avisa y espera a que lo detengas
+antes de habilitar la unidad; vuelve a ejecutar el comando después.
+
+`elios.json` guarda `last_tick` (UTC), el `pid` y el `path` usados en el
+último ciclo completado. `elios status --json` devuelve `alive` según el
+lock, `pid` del lock (o `null` al estar parado), `last_tick`, `path`,
+`agents` (por nombre: `enabled`, `headless`, `executable` resuelto o `null`)
+y `systemd` (`unit`, `enabled`, `active`, `unit_file_state`, `active_state`,
+`pid`, `error`). El PATH mostrado y usado para resolver agentes es el del
+último ciclo; antes del primero, se usa el de la CLI. Si systemd no está
+disponible, sus booleanos son falsos, sus estados son `null` y `error`
+explica el motivo; el lock sigue determinando si Elios está vivo.
+
+Los comandos del humano sin sesión avisan por stderr si Elios está parado y
+ofrecen `systemctl --user start pantheon-elios`. No arrancan procesos ni
+modifican el JSON de las lecturas. Los comandos de sesiones de agentes no
+muestran ese aviso.
 
 Detener o reiniciar el servicio no detiene a los agentes ya lanzados. Para
 que un ítem no lance más turnos, usa `pantheon revoke ITEM`. Solo puede haber
@@ -504,7 +524,7 @@ Un prefijo idéntico no garantiza un acierto de caché del proveedor.
 | `batch PLAN` | Prueba juntas las ramas de una tanda en un clon temporal (`--run`, `--item`) |
 | `dispatch ITEM` | Lanza al agente del turno actual (`--dry-run`) |
 | `revoke ITEM` | Retira la aprobación |
-| `elios` | Vigila los boards (`--once`, `--interval`, `--dry-run`, `--install`) |
+| `elios [status]` | Vigila los boards (`--once`, `--interval`, `--dry-run`, `--install`); `status [--json]` lee su estado |
 | `alerts [ITEM]` | Lista las notas `alert` de Elios y del orquestador |
 | `join [ITEM]` | Inicia una sesión con un rol, un agente y un modelo |
 | `claim` / `release ITEM` | Toma o libera un ítem |
@@ -515,7 +535,7 @@ Un prefijo idéntico no garantiza un acierto de caché del proveedor.
 | `repos` | Repositorios con board |
 
 Contrato JSON para la UI: `list`, `show`, `sessions`, `alerts`, `ready` y
-`usage` aceptan `--json` y devuelven `{"schema": 1, …}`; son lecturas puras
+`usage`, además de `elios status`, aceptan `--json` y devuelven `{"schema": 1, …}`; son lecturas puras
 que no escriben ni asientan sesiones. `list --json` añade `state` por ítem y
 `list --json --all` incluye los terminados. Las escrituras del humano
 (`post --role human`, `approve`, `revoke`, `note` y `dispatch`) aceptan
