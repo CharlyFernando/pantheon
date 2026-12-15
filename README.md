@@ -112,11 +112,11 @@ cd ~/code/myrepo
 # Abrir un ítem. La rama y el worktree se toman del directorio actual.
 pantheon init TASK-42 --title "Corregir el refresco de sesión"
 
-# El coder entra, implementa y publica el commit.
+# El coder entra, implementa, hace commit y push de su rama y publica el commit.
 pantheon join TASK-42 --role coder --agent claude --model claude-opus-5-5
 pantheon post TASK-42 --session s-1a2b3c --commit <sha-completo> --file /tmp/coder-nota.md
 
-# Si su sandbox no deja escribir `.git` (Codex con `workspace-write`), pide el
+# Si su sandbox no deja escribir `.git`, pide el
 # commit y lo hace Pantheon: nombra cada archivo y da el mensaje.
 pantheon post TASK-42 --session s-1a2b3c --stage src/sesion.py --commit-message "fix: corregir el refresco" --file /tmp/coder-nota.md
 
@@ -271,7 +271,7 @@ listos y atiende `next: orchestrator` con `reason`/`resume_role` mediante
 Cada acción deja `alert`; `note` instruye al siguiente lanzamiento de cada
 rol. `batch PLAN --session ID --run CHECK` prueba ramas terminadas en un clon
 temporal y deja comandos/resultados en una nota `batch`. No autoriza entrega.
-El humano conserva plan, regla, push, PR, merge, deploy y producción.
+El humano conserva plan, regla, PR, merge, deploy y producción.
 
 Tras `PASSED`, `list` oculta el ítem salvo con `--all`. El humano registra
 entrega con `post ITEM --role human --mr N -m TEXTO` o `note ITEM --role human
@@ -281,19 +281,14 @@ entrega con `post ITEM --role human --mr N -m TEXTO` o `note ITEM --role human
 
 `dispatch` genera los permisos de cada lanzamiento desde `lib/pantheon/permissions.py`,
 sea cual sea el agente que juegue el rol: todos pueden correr los comandos de
-Pantheon de su rol, git de lectura y leer; el coder además edita, `git add` y
-`git commit`; nadie hace push, usa `gh` o `glab` ni lee `.env`. Para Claude se
-escribe `<home>/agents/<sesión>.json` y se pasa en `{settings}`; se borra al
-cerrar la sesión. Para Codex todos los roles corren en `workspace-write`, con
-el worktree y el home de Pantheon (boards y sesiones) como únicas raíces
-escribibles; `danger-full-access` (o `--yolo`, `--dangerously-bypass…`) se
-rechaza por defecto y como override de una plantilla.
+Pantheon de su rol, git de lectura y leer; el coder además edita, hace commit
+y push de la rama del ítem. Nadie usa `gh` o `glab` ni lee `.env`. Claude
+recibe settings por sesión; Codex coder usa `danger-full-access`, mientras
+los demás roles usan `workspace-write`. El coder solo hace push a origin de su
+rama, sin force, tags ni delete; PR, merge y deploy siguen siendo del humano.
 
-Codex como coder corre en `workspace-write` y no puede escribir el índice de
-un worktree enlazado (`<checkout principal>/.git/worktrees/<ítem>` queda
-read-only): `git add` falla con `Read-only file system`. No se amplía el
-sandbox. En cambio, ese coder publica el pedido con `--stage` y
-`--commit-message` (`post --stage RUTA [--stage RUTA…] --commit-message TEXTO`):
+Si un sandbox no permite escribir `.git`, el coder puede solicitar a Pantheon
+el commit con `post --stage RUTA [--stage RUTA…] --commit-message TEXTO`:
 las rutas deben ser relativas al worktree y estar cambiadas (un archivo borrado
 también se nombra: el commit lo elimina), sin `-A`, `.` ni globs, y el mensaje
 no puede firmar a un agente. Pantheon guarda el
@@ -304,7 +299,7 @@ completo en el ítem y en una nota `commit` del turno; hasta que ese SHA
 existe, el rol siguiente no se lanza, así que reviewer y QA siempre evalúan
 un commit real. Si el commit falla (conflicto, nada que commitear, un hook),
 Elios deja una alerta con el motivo y pasa el turno al humano, sin reintentar.
-Los demás agentes siguen commiteando como antes y publican `--commit`.
+El flujo normal publica `--commit` después del push.
 Los permisos protegen contra errores, no contra un agente malicioso: todos usan
 el mismo usuario.
 

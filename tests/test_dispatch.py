@@ -271,14 +271,18 @@ class RolePermissions(DispatchEnv):
             self.assertIn("Bash(git status *)", rules["allow"])
             self.assertIn("Bash(make test *)", rules["allow"])
             self.assertTrue(any(r.startswith("Bash(python3 -I ") and r.endswith(" post *)") for r in rules["allow"]))
-            for denied in ("Bash(git push *)", "Bash(gh *)", "Bash(glab *)", "Read(**/.env)"):
+            for denied in ("Bash(gh *)", "Bash(glab *)", "Read(**/.env)"):
                 self.assertIn(denied, rules["deny"])
             self.assertFalse([r for r in rules["allow"] if re.search(r"\w=\S*\*", r)])
+        self.assertIn("Bash(git push origin pantheon/a-1)", by_role["coder"]["allow"])
+        self.assertIn("Bash(git push -u origin pantheon/a-1)", by_role["coder"]["allow"])
+        self.assertNotIn("Bash(git push *)", by_role["coder"]["deny"])
         self.assertIn("Edit", by_role["coder"]["allow"])
         self.assertIn("Write", by_role["coder"]["allow"])
         self.assertIn("Bash(git commit *)", by_role["coder"]["allow"])
         self.assertIn("Bash(git add -A *)", by_role["coder"]["deny"])
         for role in ("reviewer", "qa"):
+            self.assertIn("Bash(git push *)", by_role[role]["deny"])
             self.assertNotIn("Edit", by_role[role]["allow"])
             self.assertNotIn("Write", by_role[role]["allow"])
             self.assertFalse([r for r in by_role[role]["allow"] if "git commit" in r or "git add" in r])
@@ -297,8 +301,8 @@ class RolePermissions(DispatchEnv):
         self.approve(coder="fcodex:m1", reviewer="fcodex:m2", qa="fcodex:m3")
         self.drive()
         coder, reviewer, qa = self.extras()
-        for each in (coder, reviewer, qa):
-            self.assertEqual((each["sandbox"], each["add_dir"]), ("workspace-write", self.home))
+        for each, sandbox in ((coder, "danger-full-access"), (reviewer, "workspace-write"), (qa, "workspace-write")):
+            self.assertEqual((each["sandbox"], each["add_dir"]), (sandbox, self.home))
         self.assertEqual(coder["codex_home"], os.path.join(self.tmp.name, "codex-home"))
 
     def test_agents_run_in_their_own_group_with_stdin_closed(self):

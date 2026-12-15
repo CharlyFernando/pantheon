@@ -28,10 +28,10 @@ pantheon list --all
 
 Con `--stage` (una vez por archivo, relativo al worktree y cambiado) y
 `--commit-message` (una línea, sin firmas de agentes), el coder pide el commit
-en vez de hacerlo: es el flujo de Codex con `workspace-write`, que deja `.git`
-read-only en un worktree enlazado. Pantheon lo hace fuera del sandbox y
-registra el SHA antes de lanzar al reviewer; si falla, el turno pasa al humano
-con una alerta.
+en vez de hacerlo cuando su sandbox no permite escribir `.git`. Pantheon hace
+el commit fuera del sandbox y registra el SHA antes de lanzar al reviewer; si
+falla, el turno pasa al humano con una alerta. Normalmente el coder hace commit
+y push de la rama del ítem; PR, merge y deploy son del humano.
 
 `join` devuelve la sesión y su contrato; `role ROL` lo vuelve a mostrar.
 Usa el modelo exacto que ejecutas. Todo agente publica con `--session` o
@@ -111,7 +111,7 @@ pantheon note TASK-42 --role human --key delivery -m "Entrega realizada"
 
 Sin `--next` ni veredicto, el humano responde sin mover el turno. `note`
 añade información sin consumirlo. `approve ITEM --cast …` autoriza dispatch;
-no equivale a push, PR, merge ni deploy.
+no equivale a PR, merge ni deploy.
 
 ## Esperar y cerrar el turno
 
