@@ -20,7 +20,9 @@ class ContextTest(Env):
         old = os.path.join(self.alpha, "old.py")
         with open(old, "w", encoding="utf-8") as target:
             target.write('def old_turn(item):\n    if item.pending_commit:\n        return\n    item.holder = None\n')
-        git(self.alpha, "add", "old.py")
+        with open(os.path.join(self.alpha, "a.py"), "w", encoding="utf-8") as target:
+            target.write("x.get(1); os.path.join('x', 'y'); item.holder_extra = 1\n" * 60)
+        git(self.alpha, "add", "old.py", "a.py")
         git(self.alpha, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "guard")
         with open(self.config, "a", encoding="utf-8") as target:
             target.write(f'[worktrees]\npath = "{self.tmp.name}/{{repo}}-worktrees/{{item}}"\n')
@@ -29,14 +31,18 @@ class ContextTest(Env):
         header, _ = store.read("alpha", "CTX")
         path = header["worktree"]
         with open(os.path.join(path, "new.py"), "w", encoding="utf-8") as target:
-            target.write('def new_turn(item):\n    item.holder = None\n')
+            target.write('def new_turn(item):\n    x.get(1)\n    os.path.join("x", "y")\n    item.holder = None\n')
         git(path, "add", "new.py")
         git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "new turn")
         with open(self.config, "a", encoding="utf-8") as target:
             target.write('[permissions.alpha]\nallow = ["Bash(make test *)"]\n')
         output = self.ok(path, "qa", "context", "alpha/CTX")
-        self.assertIn("old.py:2:", output)
-        self.assertIn("pending_commit", output)
+        related = output.split("Caminos parecidos y guardas\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("old.py:2", related.splitlines())
+        self.assertIn("old.py:4", related.splitlines())
+        self.assertNotIn("a.py:", related)
+        self.assertNotIn("new.py:", related)
+        self.assertTrue(all(line.count(":") == 1 for line in related.splitlines()))
         self.assertIn("new.py", output)
         self.assertIn("new_turn", output)
         self.assertIn("make test", output)

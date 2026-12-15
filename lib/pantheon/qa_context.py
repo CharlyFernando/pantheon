@@ -57,10 +57,11 @@ def show(slug, header):
             if not line.startswith("-"):
                 number += 1
     section("Archivos y funciones", files + functions)
-    words = sorted({a or b for a, b in terms if (a or b) not in {"if", "for", "while", "print"}})
+    trivial = {"if", "for", "while", "print", "get", "join", "strip", "path", "append", "open", "len"}
+    words = sorted({a or b for a, b in terms if (a or b) not in trivial})
     pointers = []
     if words:
-        args = ["git", "grep", "-n", "-I", "-F"]
+        args = ["git", "grep", "-n", "-I", "-F", "-w"]
         for word in words:
             args.extend(("-e", word))
         args.extend(("HEAD", "--", "."))
@@ -70,15 +71,30 @@ def show(slug, header):
         locations = set()
         for line in found.stdout.splitlines():
             match = re.match(r"HEAD:(.*?):(\d+):", line)
-            if match:
+            if match and match.group(1) not in files and not match.group(1).lower().endswith((".md", ".rst", ".txt")):
                 locations.add((match.group(1), int(match.group(2))))
-        for name, number in sorted(locations):
-            try:
-                content = git(path, "show", f"HEAD:{name}").splitlines()
-            except (ValueError, UnicodeError):
-                continue
-            for index in range(max(0, number - 4), min(len(content), number + 3)):
-                pointers.append(f"{name}:{index + 1}: {content[index]}")
+        names = sorted({name for name, _ in locations})
+        guards = set()
+        if names:
+            args = ["git", "grep", "-n", "-I", "-E", "-e", r"\b(pending_commit|holder|[[:alnum:]_]*lock[[:alnum:]_]*)\b", "HEAD", "--"]
+            args.extend(f":(literal){name}" for name in names)
+            found = subprocess.run(args, cwd=path, capture_output=True, text=True)
+            if found.returncode not in (0, 1):
+                raise ValueError(found.stderr.strip())
+            for line in found.stdout.splitlines():
+                match = re.match(r"HEAD:(.*?):(\d+):", line)
+                if match:
+                    guards.add((match.group(1), int(match.group(2))))
+        nearby = {}
+        for name, number in locations:
+            close = sorted(guard for file, guard in guards if file == name and abs(guard - number) <= 10)
+            nearby[(name, number)] = close
+        ordered = sorted(locations, key=lambda location: (not nearby[location], location))
+        for name, number in ordered:
+            if nearby[(name, number)]:
+                pointers.extend(f"{name}:{guard}" for guard in nearby[(name, number)])
+                pointers.append(f"{name}:{number}")
+        pointers.extend(f"{name}:{number}" for name, number in ordered if not nearby[(name, number)])
     section("Caminos parecidos y guardas", pointers)
     section("Commits de la base", git(path, "log", "--oneline", "-15", base).splitlines())
     tests = [name for name in files if re.search(r"(^|/)(tests?|specs?)(/|[_.-])|(^|/)(test_|.*_test\.)", name, re.I)]
