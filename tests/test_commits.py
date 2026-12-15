@@ -265,6 +265,45 @@ notify = {command}
         self.assertEqual(store.git(self.worktree(), "show", "--name-only", "--format=", header["commit"]).strip(), "note.txt")
         self.assertEqual(self.roles(), ["coder", "reviewer"])
 
+    def test_conflict_returns_to_coder_before_checker_without_spending_a_round(self):
+        self.approve()
+        self.stage("conflict.txt", "item\n")
+        git(self.worktree(), "add", "conflict.txt")
+        git(self.worktree(), "commit", "-q", "-m", "item")
+        sha = store.git(self.worktree(), "rev-parse", "HEAD")
+        with open(os.path.join(self.alpha, "conflict.txt"), "w", encoding="utf-8") as target:
+            target.write("base\n")
+        git(self.alpha, "add", "conflict.txt")
+        git(self.alpha, "commit", "-q", "-m", "base")
+        session = self.join(self.alpha, "coder", "A-1")
+        self.ok(self.alpha, "post", "A-1", "--session", session, "--commit", sha, "-m", description("done"))
+        watcher = elios.Elios()
+        with mock.patch.object(dispatch, "run") as launch:
+            watcher.launch("alpha", "A-1", self.header(), [])
+        launch.assert_not_called()
+        header, history = store.read("alpha", "A-1")
+        self.assertEqual((header["next"], header["round"]), ("coder", "1"))
+        self.assertIn("conflict.txt", history)
+        self.assertIn("rebase", history)
+
+    def test_old_git_warns_once_and_allows_checker(self):
+        self.approve()
+        header = self.header()
+        header.update(next="reviewer", commit=store.git(self.worktree(), "rev-parse", "HEAD"))
+        original = subprocess.run
+
+        def run(command, **kwargs):
+            if command[1] == "merge-tree":
+                return subprocess.CompletedProcess(command, 129, b"", b"error: unknown option `write-tree'")
+            return original(command, **kwargs)
+
+        watcher = elios.Elios()
+        with mock.patch.object(elios.subprocess, "run", side_effect=run):
+            self.assertTrue(watcher.check_merge("alpha", "A-1", header))
+            self.assertTrue(watcher.check_merge("alpha", "A-1", header))
+        history = store.read("alpha", "A-1")[1]
+        self.assertEqual(len(list(board.keyed_notes(history, "merge-check-unavailable"))), 1)
+
     def test_a_deleted_file_can_be_staged_and_the_commit_removes_it(self):
         path = self.stage("old.txt", "before\n")
         git(self.worktree(), "add", "old.txt")

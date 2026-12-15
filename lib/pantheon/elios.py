@@ -739,6 +739,51 @@ class Elios:
         cause = f"el lanzamiento no guardó su pid ({found}); marca limpiada"
         sessions.close({**(sessions.load(record["id"]) or record), "launching": "", "uncertain": True, "cause": cause}, "died")
 
+    def check_merge(self, slug, name, header):
+        if header.get("next") not in board.CHECKERS or not header.get("commit"):
+            return True
+        producer = next((role for role in board.flow_of(header) if role in board.BUILDERS), None)
+        if not producer:
+            return True
+        repo = store.main_checkout(slug)
+        if not repo:
+            raise ValueError("no se pudo encontrar el checkout principal")
+        remote = subprocess.run(("git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"), cwd=repo, capture_output=True, text=True)
+        base = remote.stdout.strip().removeprefix("origin/") if remote.returncode == 0 else ""
+        if not base:
+            branch = subprocess.run(("git", "symbolic-ref", "--quiet", "--short", "HEAD"), cwd=repo, capture_output=True, text=True)
+            base = branch.stdout.strip()
+        if not base:
+            raise ValueError("no se pudo determinar la rama base local")
+        result = subprocess.run(("git", "merge-tree", "--write-tree", "--name-only", "-z", f"refs/heads/{base}", header["commit"]), cwd=repo, capture_output=True)
+        error = result.stderr.decode("utf-8", "replace")
+        if result.returncode not in (0, 1) and ("unknown option" in error or "unknown subcommand" in error or "not a git command" in error):
+            with store.locked(slug):
+                current, history = store.read(slug, name)
+                if not list(board.keyed_notes(history, "merge-check-unavailable")):
+                    current, history = board.apply_note(current, history, "elios", "Git no admite merge-tree --write-tree; no se comprobó el conflicto con la base.", key="merge-check-unavailable")
+                    store.write(slug, name, current, history)
+            return True
+        if result.returncode == 0:
+            return True
+        parts = result.stdout.decode("utf-8", "replace").split("\0")
+        files = []
+        for part in parts[1:]:
+            if not part:
+                break
+            files.append(part)
+        if result.returncode != 1 or not files:
+            raise ValueError(f"falló merge-tree: {error.strip() or 'sin lista de conflictos'}")
+        with store.locked(slug):
+            current, history = store.read(slug, name)
+            if current.get("holder") or current.get("next") != header.get("next") or current.get("commit") != header.get("commit") or current.get("turn") != header.get("turn"):
+                return False
+            current = dict(current)
+            current.update(next=producer, turn=str(int(current.get("turn", "0")) + 1), verdict="", findings="")
+            current, history = board.apply_note(current, history, "elios", f"Conflictos con {base}:\n" + "\n".join(f"- {path}" for path in files) + f"\nHaz rebase sobre {base} y vuelve a publicar el commit.", key="merge-conflict")
+            store.write(slug, name, current, history)
+        return False
+
     def launch(self, slug, name, header, notify_only):
         ref = f"{slug}/{name}"
         if header.get("holder"):
@@ -750,6 +795,8 @@ class Elios:
         active = sum(1 for record in sessions.every() if record.get("agent") == agent
                      and record.get("mode") == "headless" and sessions.running(record))
         if active >= settings()["max_launches_per_agent"]:
+            return
+        if not self.check_merge(slug, name, header):
             return
         was_waiting = ref in self.state["waiting"] and self.state["waiting_order"].get(ref, 0) <= 0 and agent not in agents.unavailable()
         try:
