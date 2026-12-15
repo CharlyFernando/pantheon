@@ -53,7 +53,8 @@ def show(slug, header):
             match = re.search(r"\b(?:def|function|class)\s+([A-Za-z_]\w*)", code)
             if match:
                 functions.append(f"{filename}:{number}: {match.group(1)}")
-            terms.update(re.findall(r"\.([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*\(", code))
+            if line[0] in "+-":
+                terms.update(re.findall(r"\.([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*\(", code))
             if not line.startswith("-"):
                 number += 1
     section("Archivos y funciones", files + functions)

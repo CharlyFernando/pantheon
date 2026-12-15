@@ -22,7 +22,11 @@ class ContextTest(Env):
             target.write('def old_turn(item):\n    if item.pending_commit:\n        return\n    item.holder = None\n')
         with open(os.path.join(self.alpha, "a.py"), "w", encoding="utf-8") as target:
             target.write("x.get(1); os.path.join('x', 'y'); item.holder_extra = 1\n" * 60)
-        git(self.alpha, "add", "old.py", "a.py")
+        with open(os.path.join(self.alpha, "new.py"), "w", encoding="utf-8") as target:
+            target.write("def new_turn(item):\n    item.context_only()\n")
+        with open(os.path.join(self.alpha, "unrelated.py"), "w", encoding="utf-8") as target:
+            target.write("item.context_only()\n")
+        git(self.alpha, "add", "old.py", "a.py", "new.py", "unrelated.py")
         git(self.alpha, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "guard")
         with open(self.config, "a", encoding="utf-8") as target:
             target.write(f'[worktrees]\npath = "{self.tmp.name}/{{repo}}-worktrees/{{item}}"\n')
@@ -31,7 +35,7 @@ class ContextTest(Env):
         header, _ = store.read("alpha", "CTX")
         path = header["worktree"]
         with open(os.path.join(path, "new.py"), "w", encoding="utf-8") as target:
-            target.write('def new_turn(item):\n    x.get(1)\n    os.path.join("x", "y")\n    item.holder = None\n')
+            target.write('def new_turn(item):\n    item.context_only()\n    x.get(1)\n    os.path.join("x", "y")\n    item.holder = None\n')
         git(path, "add", "new.py")
         git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "new turn")
         with open(self.config, "a", encoding="utf-8") as target:
@@ -42,6 +46,7 @@ class ContextTest(Env):
         self.assertIn("old.py:4", related.splitlines())
         self.assertNotIn("a.py:", related)
         self.assertNotIn("new.py:", related)
+        self.assertNotIn("unrelated.py:", related)
         self.assertTrue(all(line.count(":") == 1 for line in related.splitlines()))
         self.assertIn("new.py", output)
         self.assertIn("new_turn", output)
