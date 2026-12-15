@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,6 +25,13 @@ class Rules(unittest.TestCase):
 
     def item(self, **extra):
         return board.new_item("X", "r", "t", 3, branch="b", worktree="/w", **extra), "\n# X\n"
+
+    def test_benchmark_v03_5_is_one_instruction(self):
+        with open(os.path.join(ROOT, "bench", "cases.toml"), "rb") as source:
+            cases = tomllib.load(source)
+        case = next(case for case in cases["case"] if case["id"] == "V03-5")
+        _, history = board.apply_note(*self.item(), "human", case["spec"])
+        self.assertEqual(len(board.instructions(history)), 1)
 
     def test_only_the_named_role_posts_and_the_human_always_may(self):
         header, history = self.item()
@@ -234,6 +242,22 @@ class Cli(Env):
         out, err = waiter.communicate(timeout=10)
         self.assertEqual(waiter.returncode, 0, err)
         self.assertIn("verdict: APPROVED", out)
+
+    def test_human_inbox_handed_to_ignores_old_handoff_and_wakes_on_new(self):
+        self.ok(self.alpha, "init", "A-1")
+        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "human", "-m", description("old"))
+        result = self.cli(self.alpha, "inbox", "--role", "human", "--handed-to", "human", "--timeout", "1", "--interval", "0.1")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        waiter = subprocess.Popen(
+            (sys.executable, "-I", SCRIPT, "inbox", "--role", "human", "--handed-to", "human", "--interval", "0.1"),
+            cwd=self.alpha, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        time.sleep(0.4)
+        self.assertIsNone(waiter.poll())
+        self.ok(self.alpha, "post", "A-1", "--role", "human", "--next", "human", "-m", description("new"))
+        out, err = waiter.communicate(timeout=10)
+        self.assertEqual(waiter.returncode, 0, err)
+        self.assertIn("new", out)
 
     def test_a_step_needs_an_approved_plan_and_prints_it(self):
         refused = self.cli(self.alpha, "init", "S-1", "--plan", "P", "--step", "1")
