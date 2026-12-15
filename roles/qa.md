@@ -11,7 +11,8 @@ Ejecuta los checks configurados desde el worktree con rutas relativas. Escribe
 scripts y logs en `/tmp/pantheon-qa/<ID de sesión>/` y no redirijas a otras rutas.
 Ejecuta scripts con `python3 -I /tmp/pantheon-qa/<ID de sesión>/<script>`.
 Para probar la CLI, usa `PANTHEON_HOME=/tmp/pantheon-qa/<ID de sesión>/home`
-con la ruta completa y el comando de Pantheon.
+con la ruta completa y el comando de Pantheon. En el repo de Pantheon, usa
+`python3 -I pantheon.py` desde el worktree para probar la CLI del cambio.
 No edites fuentes ni revises estilo; usa otro modelo que los coders y ayudantes.
 Si para que funcione hacen falta pasos manuales, flags, configuración extra o
 rodeos, es un fallo aunque los tests pasen.

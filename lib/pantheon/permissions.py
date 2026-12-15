@@ -174,8 +174,10 @@ def write_settings(session_id, role, repo=None, frozen=None):
         pantheon = frozen["pantheon"] if frozen else command()
         settings["permissions"]["allow"] += [
             file_rule("Write", f"{directory}/**"),
+            file_rule("Edit", f"{directory}/**"),
             f"Bash(python3 -I {directory}/*)",
             f"Bash(PANTHEON_HOME={directory}/home {pantheon} *)",
+            f"Bash(PANTHEON_HOME={directory}/home python3 -I pantheon.py *)",
         ]
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
     return path

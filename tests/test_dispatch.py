@@ -296,6 +296,9 @@ class RolePermissions(DispatchEnv):
         record = next(record for record in sessions.every() if record["role"] == "qa")
         directory = f"/tmp/pantheon-qa/{record['id']}"
         self.assertIn(f"Write(/{directory}/**)", rules["allow"])
+        for rule in (f"Edit(/{directory}/**)", f"Bash(PANTHEON_HOME={directory}/home python3 -I pantheon.py *)"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, rules["allow"])
         self.assertIn(f"Bash(python3 -I {directory}/*)", rules["allow"])
         self.assertTrue(any(rule.startswith(f"Bash(PANTHEON_HOME={directory}/home python3 -I ") and rule.endswith(" *)") for rule in rules["allow"]))
         self.assertNotIn("Bash(python3 *)", rules["allow"])
