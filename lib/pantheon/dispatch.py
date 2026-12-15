@@ -263,7 +263,7 @@ def start(slug, item, role, agent, model, spec, header, record, template, worktr
     """Start the process of an already held turn."""
     try:
         os.makedirs(os.path.join(store.home(), "notes"), exist_ok=True)
-        values = permissions.launch_values(role, record["id"], slug, template, spec)
+        values = permissions.launch_values(role, record["id"], slug, template, spec, header.get("branch"))
         text = prompt(slug, item, role, record["id"], header, resumes, retry, spec["prefix"], spec["pantheon"])
         command = agents.argv(template, text, harness, model, **values)
         log_path = os.path.join(logs_dir(), f"{record['id']}.log")

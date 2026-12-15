@@ -1,30 +1,20 @@
-"""What each role may do, generated for every launch.
+"""Permissions generated for each role and frozen at approval.
 
-One table gives the permissions of a role; the agent that plays it, whatever
-its model, gets exactly those. They protect against mistakes, not against a
-malicious agent: every agent runs as the same system user.
+The coder contract permits editing, committing and pushing its item branch.
+Claude receives per-session rules; Codex coder uses danger-full-access, so its
+command and file restrictions are contractual, not technical guards. It can
+run other commands and write outside the worktree, including Pantheon's board.
+Other Codex roles retain workspace-write. Permissions guard against mistakes,
+not a malicious agent; all agents run as the same user.
 
-- everyone: the Pantheon commands of their role, read-only git and reading;
-- the coder also edits, runs `git add` and `git commit`; when its sandbox
-  keeps `.git` read-only it asks Pantheon for the commit instead (`post --stage`).
-- nobody pushes, runs `gh` or `glab`, or reads `.env` files.
-
-A repo adds the commands of its own checks in the config:
+Repositories can add check commands in the configuration:
 
     [permissions.<repo>]
     allow = ["Bash(make test *)"]
 
-Claude gets them as a settings file at `<home>/agents/<session>.json`, passed
-with the `{settings}` placeholder and deleted when the session closes. Codex
-gets `workspace-write` for every role, plus Pantheon's home as its only
-explicit root. `danger-full-access` is never launched, by default or by an
-override in a template. A coder under `workspace-write` cannot write the index
-of a linked worktree, so it never commits: it posts the paths and the message
-and Elios, outside the sandbox, makes the commit (commits.py).
-
-The values of an approval are frozen (frozen.py): `launch_values` and
-`profile` take the frozen entry of the role, so a later config change does not
-reach a launch.
+Claude settings are written to <home>/agents/<session>.json and removed when
+the session closes. Approval freezes role values in frozen.py; later config
+changes do not alter an approved launch.
 """
 
 import json
@@ -76,9 +66,9 @@ CODER_GIT_DENIED = (
 )
 NEVER = ("git push", "gh", "glab")
 SECRET_FILES = ("**/.env", "**/.env.*")
-SANDBOX = {}
+SANDBOX = {"coder": "danger-full-access"}
 DEFAULT_SANDBOX = "workspace-write"
-ALLOWED_SANDBOXES = ("read-only", "workspace-write")
+ALLOWED_SANDBOXES = ("read-only", "workspace-write", "danger-full-access")
 OPENS_SANDBOX = re.compile(r"danger-full-access|dangerously-bypass|--yolo|sandbox_mode\s*=\s*.?(?:danger|none)")
 NO_ATTRIBUTION = {"commit": "", "pr": "", "sessionUrl": False}
 ENV_WILDCARD = re.compile(r"\b[A-Za-z_]\w*=\S*\*")
@@ -120,7 +110,7 @@ def file_rule(tool, pattern):
     return f"{tool}({pattern})"
 
 
-def profile(role, repo=None, pantheon=None, extra=None):
+def profile(role, repo=None, pantheon=None, extra=None, branch=None):
     """{"allow": [...], "deny": [...]} in Claude Code rule syntax for `role`.
 
     `extra` are the frozen command rules of the repo; None reads the config.
@@ -138,12 +128,16 @@ def profile(role, repo=None, pantheon=None, extra=None):
         allow += bash(prefix)
     allow += READ_TOOLS
     deny = []
-    for prefix in NEVER:
+    for prefix in (NEVER if role != "coder" or not branch else ("gh", "glab")):
         deny += bash(prefix)
     deny += [f"Bash(git -C * {subcommand}*)" for subcommand in ("push", "add", "commit")]
     for pattern in SECRET_FILES:
         deny.append(file_rule("Read", pattern))
     if role == "coder":
+        if branch:
+            allow += [f"Bash(git push origin {branch})", f"Bash(git push -u origin {branch})"]
+        deny += [f"Bash(git push *{flag}*)" for flag in ("--force", "--tags", "--delete")]
+        deny += ["Bash(git push -f)", "Bash(git push * -f)", "Bash(git push *-f *)", "Bash(git push * +*)"]
         allow += list(WRITE_TOOLS)
         for prefix in CODER_GIT:
             allow += bash(prefix)
@@ -160,13 +154,15 @@ def settings_path(session_id):
     return os.path.join(store.home(), "agents", f"{store.check_name('session', session_id)}.json")
 
 
-def write_settings(session_id, role, repo=None, frozen=None):
+def write_settings(session_id, role, repo=None, frozen=None, branch=None):
     """Write the Claude settings of the session; return their path."""
     path = settings_path(session_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     notes = os.path.join(store.home(), "notes")
     os.makedirs(notes, exist_ok=True)
-    rules = profile(role, repo, frozen["pantheon"], frozen["allow"]) if frozen else profile(role, repo)
+    if frozen and role == "coder" and frozen["sandbox"] != sandbox(role):
+        branch = None
+    rules = profile(role, repo, frozen["pantheon"], frozen["allow"], branch) if frozen else profile(role, repo, branch=branch)
     settings = {"attribution": NO_ATTRIBUTION, "permissions": rules}
     settings["permissions"]["allow"].append(file_rule("Edit", f"{notes}/{session_id}.md"))
     store.write_text(path, json.dumps(settings, indent=2) + "\n")
@@ -203,7 +199,7 @@ def check_frozen(role, entry, home):
     """ValueError when a frozen role entry asks for more than the policy gives `role`."""
     if entry["sandbox"] not in ALLOWED_SANDBOXES:
         raise ValueError(f"sandbox {entry['sandbox']!r} is not one of {', '.join(ALLOWED_SANDBOXES)}")
-    if entry["sandbox"] != sandbox(role):
+    if entry["sandbox"] != sandbox(role) and not (role == "coder" and entry["sandbox"] == DEFAULT_SANDBOX):
         raise ValueError(f"sandbox {entry['sandbox']!r} is not the one of {role} ({sandbox(role)})")
     if entry["writable_roots"] != [home] or not home or not os.path.isabs(home):
         raise ValueError(f"writable roots {entry['writable_roots']!r} are not Pantheon's home")
@@ -215,7 +211,7 @@ def check_frozen(role, entry, home):
     profile(role, None, entry["pantheon"], extra=entry["allow"])
 
 
-def launch_values(role, session_id, repo=None, template=(), frozen=None):
+def launch_values(role, session_id, repo=None, template=(), frozen=None, branch=None):
     """The permission placeholders of a template for this role and session.
 
     `frozen` is the approved entry of the role; without it the live policy is used.
@@ -230,5 +226,5 @@ def launch_values(role, session_id, repo=None, template=(), frozen=None):
         values = {"sandbox": sandbox(role), "board": board_dir(role), "writable": writable_roots(role), "settings": ""}
     values.update(tools=TOOLS.get(role, ""), autocompact="120000" if role == "coder" else "")
     if any("{settings}" in part for part in template):
-        values["settings"] = write_settings(session_id, role, repo, frozen)
+        values["settings"] = write_settings(session_id, role, repo, frozen, branch)
     return values

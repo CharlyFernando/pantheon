@@ -137,10 +137,10 @@ class Frozen(DispatchEnv):
     def test_a_widened_snapshot_with_a_valid_hash_is_still_refused(self):
         self.approve()
         spec = frozen.load("alpha", "A-1", self.header())
-        spec["roles"]["coder"]["sandbox"] = "danger-full-access"
+        spec["roles"]["reviewer"]["sandbox"] = "danger-full-access"
         self.replace_snapshot(spec)
-        self.assertIn("is not one of read-only, workspace-write", self.cli(self.alpha, "dispatch", "A-1").stderr)
-        spec["roles"]["coder"]["sandbox"] = "workspace-write"
+        self.assertIn("is not the one of reviewer", self.cli(self.alpha, "dispatch", "A-1").stderr)
+        spec["roles"]["reviewer"]["sandbox"] = "workspace-write"
         spec["roles"]["coder"]["writable_roots"] = ["/"]
         self.replace_snapshot(spec)
         self.assertIn("are not Pantheon's home", self.cli(self.alpha, "dispatch", "A-1").stderr)
@@ -248,22 +248,21 @@ class FrozenPermissions(DispatchEnv):
         values = permissions.launch_values(role, "s-test0001", "alpha", entry[kind], entry)
         return agents.argv(entry[kind], "PROMPT", "T1", entry["model"], **values)
 
-    def test_codex_launch_and_resume_use_workspace_write_with_only_pantheons_home(self):
+    def test_codex_launch_and_resume_use_the_role_sandbox(self):
         for role, entry in self.resolve()["roles"].items():
-            self.assertEqual((entry["sandbox"], entry["writable_roots"]), ("workspace-write", [self.home]), role)
+            sandbox = "danger-full-access" if role == "coder" else "workspace-write"
+            self.assertEqual((entry["sandbox"], entry["writable_roots"]), (sandbox, [self.home]), role)
             launch, resume = self.argv(role, entry, "launch"), self.argv(role, entry, "resume")
-            self.assertEqual(launch[launch.index("--sandbox") + 1], "workspace-write")
+            self.assertEqual(launch[launch.index("--sandbox") + 1], sandbox)
             self.assertEqual(launch[launch.index("--add-dir") + 1], self.home)
-            self.assertIn('sandbox_mode="workspace-write"', resume)
+            self.assertIn(f'sandbox_mode="{sandbox}"', resume)
             self.assertIn(f"sandbox_workspace_write.writable_roots={json.dumps([self.home])}", resume)
             self.assertNotIn("--sandbox", resume)
             for argv in (launch, resume):
-                self.assertFalse(any("danger-full-access" in part for part in argv), argv)
                 self.assertEqual(sum("writable_roots" in part for part in argv) + argv.count("--add-dir"), 1)
 
-    def test_widening_to_danger_full_access_is_refused_by_default_and_by_override(self):
-        self.assertEqual(permissions.SANDBOX, {})
-        self.assertNotIn("danger-full-access", permissions.ALLOWED_SANDBOXES)
+    def test_widening_sandbox_by_template_override_is_refused(self):
+        self.assertEqual(permissions.SANDBOX, {"coder": "danger-full-access"})
         overrides = (
             CODEX + ["--sandbox", "danger-full-access", "--add-dir", "{board}", "{prompt}"],
             CODEX + ["-c", 'sandbox_mode="danger-full-access"', "{prompt}"],
@@ -298,7 +297,14 @@ class FrozenPermissions(DispatchEnv):
 
     def test_a_frozen_entry_cannot_carry_a_wider_sandbox_or_root(self):
         entry = self.resolve()["roles"]["coder"]
-        for key, value in (("sandbox", "danger-full-access"), ("writable_roots", ["/"]), ("writable_roots", [])):
+        old_entry = {**entry, "sandbox": "workspace-write"}
+        permissions.check_frozen("coder", old_entry, self.home)
+        path = permissions.write_settings("s-test0003", "coder", "alpha", old_entry, "pantheon/a-1")
+        with open(path, encoding="utf-8") as source:
+            old_rules = json.load(source)["permissions"]
+        self.assertIn("Bash(git push *)", old_rules["deny"])
+        self.assertNotIn("Bash(git push origin pantheon/a-1)", old_rules["allow"])
+        for key, value in (("sandbox", "read-only"), ("writable_roots", ["/"]), ("writable_roots", [])):
             with self.assertRaises(ValueError):
                 permissions.check_frozen("coder", {**entry, key: value}, self.home)
 
